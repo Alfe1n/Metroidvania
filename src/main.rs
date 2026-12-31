@@ -21,6 +21,7 @@ use level::ldtk::LoadedLevel;
 use player::combat::slash_hitbox;
 use player::fsm::{ActionState, LocomotionState, SlashDir};
 use player::{Player, PlayerEvent};
+use render::bloom::BloomRenderer;
 use render::camera::GameCamera;
 use render::instancing::InstancedEnvironment;
 use render::pbr::PbrArenaRenderer;
@@ -71,6 +72,7 @@ async fn main() {
     let instanced = InstancedEnvironment::new(&grid);
     let pbr_arena = PbrArenaRenderer::new(&grid);
     let water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
+    let bloom = BloomRenderer::new(scene_rt.texture.raw_miniquad_id());
     let world_w = grid.world_width();
     let world_h = grid.world_height();
     let safe_points = level.safe_points;
@@ -445,6 +447,9 @@ async fn main() {
             player.in_water,
             player.vx,
         );
+        if debug.enable_bloom {
+            bloom.apply(viewport, debug.bloom_intensity);
+        }
 
         // Pass 3: Screen-space Post, HUD, Minimap, Title Card & Debug Overlay
         set_default_camera();
