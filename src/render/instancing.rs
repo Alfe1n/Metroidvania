@@ -298,7 +298,7 @@ pub struct InstancedEnvironment {
 impl InstancedEnvironment {
     pub fn new(grid: &TileGrid) -> Self {
         let foliage_instances = generate_foliage_instances(grid);
-        let spore_instances = generate_spore_instances(grid.world_width(), grid.world_height(), 280);
+        let spore_instances = generate_spore_instances(grid.world_width(), grid.world_height(), 520);
         let foliage_count = foliage_instances.len();
         let spore_count = spore_instances.len();
 

@@ -6,6 +6,7 @@ pub enum TileKind {
     Solid = 1,
     Spike = 2,
     OneWay = 3,
+    Water = 4,
 }
 
 impl TileKind {
@@ -14,6 +15,7 @@ impl TileKind {
             1 => Self::Solid,
             2 => Self::Spike,
             3 => Self::OneWay,
+            4 => Self::Water,
             _ => Self::Empty,
         }
     }
@@ -116,6 +118,29 @@ impl TileGrid {
             for c in min_c..=max_c {
                 if self.get(c, r) == TileKind::Spike && rect.overlaps(&self.spike_rect(c, r)) {
                     return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn overlaps_water(&self, rect: &Aabb) -> bool {
+        let min_c = (rect.left() / self.tile_size).floor() as isize;
+        let max_c = (rect.right() / self.tile_size).floor() as isize;
+        let min_r = (rect.top() / self.tile_size).floor() as isize;
+        let max_r = (rect.bottom() / self.tile_size).floor() as isize;
+
+        for r in min_r..=max_r {
+            for c in min_c..=max_c {
+                if self.get(c, r) == TileKind::Water {
+                    let mut wrect = self.tile_rect(c, r);
+                    if self.get(c, r - 1) != TileKind::Water {
+                        wrect.y += 6.0;
+                        wrect.h -= 6.0;
+                    }
+                    if rect.overlaps(&wrect) {
+                        return true;
+                    }
                 }
             }
         }
@@ -399,5 +424,14 @@ mod tests {
         let dn_res = grid.move_and_collide(&mut rect_down, 0.0, 20.0, 10.0, false);
         assert!(dn_res.hit_floor);
         assert!((rect_down.bottom() - 120.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn water_overlap_detects_submerged_rect() {
+        let mut grid = make_room(10, 6);
+        grid.tiles[4 * 10 + 3] = TileKind::Water; // x: 120..160, y: 160..200 (surface starts y = 166)
+        assert!(!grid.overlaps_water(&Aabb::new(124.0, 120.0, 20.0, 40.0)));
+        assert!(grid.overlaps_water(&Aabb::new(124.0, 150.0, 20.0, 40.0)));
+        assert!(!grid.overlaps_solid(&Aabb::new(124.0, 168.0, 20.0, 24.0)));
     }
 }

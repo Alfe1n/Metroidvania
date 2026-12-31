@@ -616,14 +616,14 @@ pub fn generate_pbr_tile_instances(grid: &TileGrid) -> Vec<PbrTileInstance> {
     for r in 0..grid.rows {
         for c in 0..grid.cols {
             let kind = grid.tiles[r * grid.cols + c];
-            if kind == TileKind::Empty {
+            if matches!(kind, TileKind::Empty | TileKind::Water) {
                 continue;
             }
             let x = c as f32 * ts;
             let y = r as f32 * ts;
 
             match kind {
-                TileKind::Empty => {}
+                TileKind::Empty | TileKind::Water => {}
                 TileKind::Solid => {
                     let top_air = grid.get(c as isize, r as isize - 1) == TileKind::Empty;
                     let any_exposed = top_air
@@ -856,7 +856,7 @@ mod tests {
             .grid
             .tiles
             .iter()
-            .filter(|&&k| k != TileKind::Empty)
+            .filter(|&&k| !matches!(k, TileKind::Empty | TileKind::Water))
             .count();
         let instances = generate_pbr_tile_instances(&lvl.grid);
         assert_eq!(instances.len(), non_empty);

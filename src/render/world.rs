@@ -27,9 +27,9 @@ pub fn draw_parallax_backdrop(
         draw_rectangle(0.0, i as f32 * (world_h / bands as f32), world_w, bh, col);
     }
 
-    // Far vaulted gothic cathedral arches (0.16x parallax)
+    // Far vaulted gothic cathedral arches spanning full 4480 cavern (0.16x parallax)
     let far_shift = camera.pos.x * 0.16;
-    for i in -1..10 {
+    for i in -1i32..20 {
         let arch_x = i as f32 * 260.0 + far_shift - 180.0;
         let pillar_w = 54.0;
         draw_rectangle(
@@ -37,8 +37,31 @@ pub fn draw_parallax_backdrop(
             0.0,
             pillar_w,
             world_h,
-            Color::new(0.035, 0.062, 0.068, 0.72),
+            Color::new(0.032, 0.058, 0.066, 0.72),
         );
+        // Distant hanging stalactite tooth silhouette between arches
+        let stal_x = arch_x + pillar_w + 68.0 + ((i.abs() * 29) % 60) as f32;
+        let stal_h = 95.0 + ((i.abs() * 53) % 130) as f32;
+        draw_triangle(
+            vec2(stal_x - 36.0, 0.0),
+            vec2(stal_x + 36.0, 0.0),
+            vec2(stal_x, stal_h),
+            Color::new(0.028, 0.052, 0.058, 0.78),
+        );
+        // Soft distant underground waterfall mist streak on every 3rd cavern bay
+        if i % 3 == 1 {
+            let wf_x = arch_x + 150.0;
+            let shimmer = 0.055 + 0.025 * (time_sec * 1.9 + i as f32).sin();
+            draw_rectangle(wf_x, 0.0, 26.0, world_h, Color::new(0.42, 0.78, 0.80, shimmer));
+            draw_line(
+                wf_x + 13.0,
+                0.0,
+                wf_x + 13.0,
+                world_h,
+                2.5,
+                Color::new(0.76, 0.94, 0.96, shimmer * 1.4),
+            );
+        }
         // Subtle sunlit vertical rib edge
         draw_line(
             arch_x + pillar_w,
@@ -64,26 +87,42 @@ pub fn draw_parallax_backdrop(
             draw_line(x0, y0, x1, y1, 6.0, Color::new(0.04, 0.075, 0.08, 0.65));
             draw_line(x0, y0 + 4.0, x1, y1 + 4.0, 1.5, Color::new(0.24, 0.38, 0.34, 0.24));
         }
-        // Soft distant sanctuary rose-window glow between arches
+        // Bioluminescent crystal cluster nestled in distant cavern bay
         if i % 2 == 0 {
             draw_texture_ex(
                 &tex.radial_glow,
-                mid_x - 120.0,
+                mid_x - 130.0,
                 145.0,
-                Color::new(0.45, 0.72, 0.62, 0.14 + 0.03 * (time_sec * 0.6 + i as f32).sin()),
+                Color::new(0.38, 0.78, 0.72, 0.14 + 0.03 * (time_sec * 0.6 + i as f32).sin()),
                 DrawTextureParams {
-                    dest_size: Some(vec2(240.0, 240.0)),
+                    dest_size: Some(vec2(260.0, 260.0)),
                     ..Default::default()
                 },
+            );
+            // Grounded distant bioluminescent crystal cluster nestled at base of far cavern pillar
+            let cx = arch_x + pillar_w * 0.5;
+            let cy = 920.0;
+            let cp = 0.7 + 0.3 * (time_sec * 1.4 + i as f32).sin();
+            draw_triangle(
+                vec2(cx - 10.0, cy),
+                vec2(cx + 8.0, cy),
+                vec2(cx - 4.0, cy - 42.0),
+                Color::new(0.24, 0.78, 0.74, 0.30 * cp),
+            );
+            draw_triangle(
+                vec2(cx + 2.0, cy),
+                vec2(cx + 18.0, cy),
+                vec2(cx + 14.0, cy - 28.0),
+                Color::new(0.45, 0.94, 0.86, 0.25 * cp),
             );
         }
     }
 
-    // Volumetric diagonal god-rays from upper cavern fissures
-    let ray_positions = [340.0, 790.0, 1180.0];
+    // Volumetric diagonal god-rays spanning the entire cavern
+    let ray_positions = [340.0, 920.0, 1520.0, 2180.0, 2860.0, 3540.0, 4080.0];
     for (idx, &base_x) in ray_positions.iter().enumerate() {
-        let rx = base_x + camera.pos.x * 0.08;
-        let pulse = 0.065 + 0.025 * (time_sec * 0.75 + idx as f32 * 1.9).sin();
+        let rx = base_x + camera.pos.x * 0.05;
+        let pulse = 0.058 + 0.024 * (time_sec * 0.75 + idx as f32 * 1.9).sin();
         let top_w = 95.0;
         let bot_w = 240.0;
         let skew = 190.0;
@@ -92,15 +131,15 @@ pub fn draw_parallax_backdrop(
         let p2 = vec2(rx + top_w * 0.5, 40.0);
         let p3 = vec2(rx + skew + bot_w * 0.5, world_h - 60.0);
         let p4 = vec2(rx + skew - bot_w * 0.5, world_h - 60.0);
-        let ray_col = Color::new(0.76, 0.92, 0.78, pulse);
-        let ray_soft = Color::new(0.55, 0.80, 0.66, pulse * 0.45);
+        let ray_col = Color::new(0.74, 0.92, 0.82, pulse);
+        let ray_soft = Color::new(0.48, 0.78, 0.70, pulse * 0.45);
         draw_triangle(p1, p2, p3, ray_col);
         draw_triangle(p1, p3, p4, ray_soft);
     }
 
     // Mid parallax weathered mossy columns & hanging vines (0.42x parallax)
     let mid_shift = camera.pos.x * 0.42;
-    for i in -1i32..12 {
+    for i in -1i32..24 {
         let x = i as f32 * 195.0 + mid_shift - 220.0;
         let col_w = 28.0 + ((i.abs() * 13) % 18) as f32;
         if i % 3 != 1 {
@@ -177,6 +216,7 @@ pub fn draw_arena_overlays(
                     TileKind::Solid => Color::new(0.3, 0.8, 1.0, 0.35),
                     TileKind::Spike => Color::new(1.0, 0.2, 0.3, 0.55),
                     TileKind::OneWay => Color::new(1.0, 0.9, 0.2, 0.55),
+                    TileKind::Water => Color::new(0.2, 0.9, 0.9, 0.45),
                     TileKind::Empty => BLANK,
                 };
                 draw_rectangle_lines(x + 1.0, y + 1.0, ts - 2.0, ts - 2.0, 1.5, col);
@@ -346,6 +386,80 @@ pub fn draw_detailed_enemies(
                     }
                 }
             }
+            EnemyKind::CavernWasp => {
+                let f = e.dir as f32;
+                let flap = (time_sec * 42.0 + e.bob_phase).sin();
+                // Soft emerald-gold aura behind hovering wasp
+                draw_texture_ex(
+                    &tex.radial_glow,
+                    cx - 32.0,
+                    cy - 32.0,
+                    Color::new(0.68, 0.94, 0.62, 0.22),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(64.0, 64.0)),
+                        ..Default::default()
+                    },
+                );
+                // Rapidly fluttering translucent wings
+                let wing_col = if flash {
+                    WHITE
+                } else {
+                    Color::new(0.84, 0.96, 0.94, 0.58)
+                };
+                draw_ellipse(
+                    cx - f * 4.0,
+                    cy - 10.0 + flap * 4.0,
+                    12.0,
+                    5.5,
+                    -0.35 * f,
+                    wing_col,
+                );
+                draw_ellipse(
+                    cx - f * 9.0,
+                    cy - 7.0 - flap * 3.0,
+                    9.0,
+                    4.0,
+                    -0.55 * f,
+                    wing_col,
+                );
+
+                // Dark striped abdomen & amber thorax
+                let body_dark = if flash {
+                    WHITE
+                } else {
+                    Color::new(0.12, 0.14, 0.16, 1.0)
+                };
+                let amber = if flash {
+                    WHITE
+                } else {
+                    Color::new(0.86, 0.62, 0.24, 1.0)
+                };
+                draw_ellipse(cx - f * 5.0, cy + 2.0, 11.0, 7.0, 0.2 * f, body_dark);
+                draw_line(cx - f * 6.0, cy - 4.0, cx - f * 6.0, cy + 8.0, 2.2, amber);
+                draw_ellipse(cx + f * 6.0, cy, 8.5, 7.5, 0.0, body_dark);
+                // Stinger
+                draw_triangle(
+                    vec2(cx - f * 13.0, cy + 1.0),
+                    vec2(cx - f * 13.0, cy + 5.0),
+                    vec2(cx - f * 21.0, cy + 6.0),
+                    amber,
+                );
+                // Glowing emerald-gold eye
+                if !flash {
+                    draw_circle(cx + f * 10.0, cy - 1.0, 3.0, Color::new(0.95, 0.98, 0.62, 1.0));
+                }
+                if e.hp < e.max_hp {
+                    for i in 0..e.max_hp {
+                        let px = cx - 5.0 + i as f32 * 10.0;
+                        let col = if i < e.hp {
+                            Color::new(0.96, 0.32, 0.42, 0.95)
+                        } else {
+                            Color::new(0.18, 0.20, 0.28, 0.8)
+                        };
+                        draw_circle(px, e.aabb.top() - 9.0, 2.8, col);
+                    }
+                }
+            }
         }
 
         if show_hitboxes {
@@ -358,7 +472,7 @@ pub fn draw_foreground_depth(camera: &GameCamera, world_w: f32, world_h: f32, ti
     let fg_shift = -camera.pos.x * 0.16;
     let dark = Color::new(0.015, 0.028, 0.032, 0.88);
     // Out-of-focus foreground rock silhouettes along bottom edge for 2.5D depth
-    for i in 0..6 {
+    for i in 0..14 {
         let bx = i as f32 * 410.0 + fg_shift;
         if bx < -200.0 || bx > world_w + 200.0 {
             continue;

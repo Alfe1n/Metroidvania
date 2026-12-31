@@ -175,6 +175,26 @@ pub fn gen_bind() -> Vec<u8> {
     encode_wav_mono_i16(&samples)
 }
 
+pub fn gen_splash() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.20) as usize;
+    let mut seed = 0x2468_ACE1u32;
+    let mut lp = 0.0f32;
+    let mut bubble = 0.0f32;
+    let mut samples = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let noise = lcg_noise(&mut seed);
+        let cutoff = 0.09 + 0.32 * (1.0 - t);
+        lp += (noise - lp) * cutoff;
+        let bf = 340.0 + 480.0 * t.powf(0.65);
+        bubble += TAU * bf / SAMPLE_RATE as f32;
+        let b_env = (t * 14.0).min(1.0) * (1.0 - t).powf(2.0);
+        let n_env = (1.0 - t).powf(1.8);
+        samples.push((lp * 0.55 * n_env + bubble.sin() * 0.24 * b_env).clamp(-1.0, 1.0));
+    }
+    encode_wav_mono_i16(&samples)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

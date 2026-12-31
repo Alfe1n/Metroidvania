@@ -6,6 +6,7 @@ use crate::player::fsm::SlashDir;
 pub enum EnemyKind {
     PatrolBeetle,
     PogoOrb,
+    CavernWasp,
 }
 
 #[derive(Debug, Clone)]
@@ -68,13 +69,33 @@ impl Enemy {
         }
     }
 
+    pub fn new_wasp(id: u32, x: f32, y: f32) -> Self {
+        Self {
+            id,
+            kind: EnemyKind::CavernWasp,
+            aabb: Aabb::new(x, y, 34.0, 28.0),
+            spawn_x: x,
+            spawn_y: y,
+            dir: if id % 2 == 0 { 1 } else { -1 },
+            speed: 60.0,
+            hp: 2,
+            max_hp: 2,
+            alive: true,
+            hit_flash_timer: 0.0,
+            knockback_vx: 0.0,
+            respawn_timer: 0.0,
+            pulse_timer: 0.0,
+            bob_phase: (id as f32) * 0.93,
+        }
+    }
+
     pub fn reset(&mut self) {
         self.aabb.x = self.spawn_x;
         self.aabb.y = self.spawn_y;
-        self.dir = if self.kind == EnemyKind::PatrolBeetle {
-            1
-        } else {
-            0
+        self.dir = match self.kind {
+            EnemyKind::PatrolBeetle => 1,
+            EnemyKind::CavernWasp => if self.id % 2 == 0 { 1 } else { -1 },
+            EnemyKind::PogoOrb => 0,
         };
         self.hp = self.max_hp;
         self.alive = true;
@@ -91,7 +112,7 @@ impl Enemy {
 
         match self.kind {
             EnemyKind::PogoOrb => false,
-            EnemyKind::PatrolBeetle => {
+            EnemyKind::PatrolBeetle | EnemyKind::CavernWasp => {
                 let kb_dir = match slash_dir {
                     SlashDir::Left => -1.0,
                     SlashDir::Right => 1.0,
@@ -101,7 +122,11 @@ impl Enemy {
                 self.hp -= 1;
                 if self.hp <= 0 {
                     self.alive = false;
-                    self.respawn_timer = 3.0;
+                    self.respawn_timer = if self.kind == EnemyKind::CavernWasp {
+                        4.0
+                    } else {
+                        3.0
+                    };
                     true
                 } else {
                     false
@@ -124,6 +149,24 @@ impl Enemy {
         match self.kind {
             EnemyKind::PogoOrb => {
                 self.aabb.y = self.spawn_y + (self.bob_phase * 0.9).sin() * 7.0;
+            }
+            EnemyKind::CavernWasp => {
+                if self.knockback_vx.abs() > 8.0 {
+                    self.aabb.x += self.knockback_vx * dt;
+                    self.knockback_vx *= (1.0 - 9.0 * dt).max(0.0);
+                } else {
+                    self.knockback_vx = 0.0;
+                    let prev_x = self.aabb.x;
+                    // Smooth figure-8 hovering patrol around spawn point
+                    let target_x = self.spawn_x + (self.bob_phase * 0.55).sin() * 74.0;
+                    let target_y = self.spawn_y + (self.bob_phase * 1.10).sin() * 26.0;
+                    self.aabb.x += (target_x - self.aabb.x) * (4.0 * dt).min(1.0);
+                    self.aabb.y += (target_y - self.aabb.y) * (4.0 * dt).min(1.0);
+                    let dx = self.aabb.x - prev_x;
+                    if dx.abs() > 0.02 {
+                        self.dir = if dx >= 0.0 { 1 } else { -1 };
+                    }
+                }
             }
             EnemyKind::PatrolBeetle => {
                 let move_vx = if self.knockback_vx.abs() > 8.0 {

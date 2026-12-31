@@ -95,6 +95,10 @@ impl LoadedLevel {
                             enemies.push(Enemy::new_pogo_orb(next_enemy_id, x, y));
                             next_enemy_id += 1;
                         }
+                        "CavernWasp" => {
+                            enemies.push(Enemy::new_wasp(next_enemy_id, x, y));
+                            next_enemy_id += 1;
+                        }
                         _ => {}
                     }
                 }
@@ -123,22 +127,29 @@ mod tests {
     #[test]
     fn embedded_gym_ldtk_parses_with_expected_entities() {
         let lvl = LoadedLevel::load_gym();
-        assert_eq!(lvl.grid.cols, 42);
-        assert_eq!(lvl.grid.rows, 20);
-        assert!(lvl.safe_points.len() >= 3);
+        assert_eq!(lvl.grid.cols, 112);
+        assert_eq!(lvl.grid.rows, 30);
+        assert!(lvl.safe_points.len() >= 6);
         let beetles = lvl
             .enemies
             .iter()
             .filter(|e| e.kind == EnemyKind::PatrolBeetle)
+            .count();
+        let wasps = lvl
+            .enemies
+            .iter()
+            .filter(|e| e.kind == EnemyKind::CavernWasp)
             .count();
         let orbs = lvl
             .enemies
             .iter()
             .filter(|e| e.kind == EnemyKind::PogoOrb)
             .count();
-        assert_eq!(beetles, 3);
-        assert_eq!(orbs, 4);
+        assert!(beetles >= 4, "got {beetles}");
+        assert!(wasps >= 3, "got {wasps}");
+        assert!(orbs >= 7, "got {orbs}");
         assert!(lvl.grid.tiles.contains(&TileKind::Spike));
         assert!(lvl.grid.tiles.contains(&TileKind::OneWay));
+        assert!(lvl.grid.tiles.contains(&TileKind::Water));
     }
 }

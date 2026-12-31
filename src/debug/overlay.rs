@@ -42,7 +42,7 @@ impl DebugOverlay {
         hitstop_ticks: u32,
         audio_unlocked: bool,
         gamepad_connected: bool,
-        gpu_instances: (usize, usize, usize),
+        gpu_instances: (usize, usize, usize, usize),
     ) {
         // Subtle bottom-left control bar (always visible)
         let sw = screen_width();
@@ -101,8 +101,8 @@ impl DebugOverlay {
         };
         draw_text(gp_txt, px + 14.0, t_y + 54.0, 14.0, gp_col);
         let inst_txt = format!(
-            "GPU: {} fol + {} spr + {} PBR (3 draws)",
-            gpu_instances.0, gpu_instances.1, gpu_instances.2
+            "GPU: {}f+{}s+{}p+{}w (4 draws)",
+            gpu_instances.0, gpu_instances.1, gpu_instances.2, gpu_instances.3
         );
         draw_text(&inst_txt, px + 14.0, t_y + 72.0, 13.0, Color::new(0.58, 0.92, 0.72, 0.95));
 

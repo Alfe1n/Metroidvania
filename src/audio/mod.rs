@@ -13,6 +13,7 @@ pub struct AudioBank {
     pogo: Option<Sound>,
     hurt: Option<Sound>,
     bind: Option<Sound>,
+    splash: Option<Sound>,
 }
 
 impl AudioBank {
@@ -28,6 +29,7 @@ impl AudioBank {
             pogo: None,
             hurt: None,
             bind: None,
+            splash: None,
         }
     }
 
@@ -54,6 +56,7 @@ impl AudioBank {
         let pogo_b = synth::gen_pogo();
         let hurt_b = synth::gen_hurt();
         let bind_b = synth::gen_bind();
+        let splash_b = synth::gen_splash();
 
         self.jump = load_sound_from_bytes(&jump_b).await.ok();
         self.land = load_sound_from_bytes(&land_b).await.ok();
@@ -63,6 +66,7 @@ impl AudioBank {
         self.pogo = load_sound_from_bytes(&pogo_b).await.ok();
         self.hurt = load_sound_from_bytes(&hurt_b).await.ok();
         self.bind = load_sound_from_bytes(&bind_b).await.ok();
+        self.splash = load_sound_from_bytes(&splash_b).await.ok();
         self.unlocked = self.jump.is_some() || self.slash.is_some();
     }
 
@@ -108,5 +112,9 @@ impl AudioBank {
 
     pub fn play_bind(&self) {
         Self::play_opt(&self.bind, 0.36);
+    }
+
+    pub fn play_splash(&self) {
+        Self::play_opt(&self.splash, 0.32);
     }
 }

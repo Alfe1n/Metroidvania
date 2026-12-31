@@ -23,6 +23,7 @@ pub enum PlayerEvent {
     Hurt { x: f32, y: f32 },
     BoundHeal { x: f32, y: f32 },
     FullDeathRespawn,
+    WaterSplash { x: f32, y: f32, entering: bool, #[allow(dead_code)] speed: f32 },
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +49,7 @@ pub struct Player {
     pub hit_flash_timer: f32,
     pub drop_through_timer: f32,
     pub wall_dust_timer: f32,
+    pub in_water: bool,
 
     pub safe_respawn_x: f32,
     pub safe_respawn_y: f32,
@@ -96,6 +98,7 @@ impl Player {
             hit_flash_timer: 0.0,
             drop_through_timer: 0.0,
             wall_dust_timer: 0.0,
+            in_water: false,
             safe_respawn_x: spawn_x,
             safe_respawn_y: spawn_y,
             initial_spawn_x: spawn_x,
@@ -137,6 +140,7 @@ impl Player {
         self.invuln_timer = 0.0;
         self.hit_flash_timer = 0.0;
         self.drop_through_timer = 0.0;
+        self.in_water = false;
         self.scale_x = 1.0;
         self.scale_y = 1.0;
         self.lean_angle = 0.0;
@@ -233,10 +237,16 @@ impl Player {
             request_hitstop = true;
         }
 
-        // Enemy contact hazard (mild knockback/invuln, only PatrolBeetle)
+        // Enemy contact hazard (PatrolBeetle & CavernWasp)
         if self.invuln_timer <= 0.0 {
             for e in enemies.iter() {
-                if !e.alive || e.kind != crate::enemy::EnemyKind::PatrolBeetle {
+                if !e.alive
+                    || !matches!(
+                        e.kind,
+                        crate::enemy::EnemyKind::PatrolBeetle
+                            | crate::enemy::EnemyKind::CavernWasp
+                    )
+                {
                     continue;
                 }
                 if hurtbox.overlaps(&e.aabb.inset(3.0, 3.0)) {
@@ -292,6 +302,7 @@ impl Player {
         self.wall_stick_timer = 0.0;
         self.wall_stick_dir = 0;
         self.air_dash_available = true;
+        self.in_water = false;
         self.invuln_timer = 0.75;
         self.hit_flash_timer = 0.25;
         self.scale_x = 0.75;

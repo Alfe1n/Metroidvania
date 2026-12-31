@@ -26,22 +26,37 @@ use render::instancing::InstancedEnvironment;
 use render::pbr::PbrArenaRenderer;
 use render::player::{draw_player, PlayerVisualSnapshot};
 use render::textures::GameTextures;
+use render::water::WaterRenderer;
 use render::world::{
     draw_arena_overlays, draw_detailed_enemies, draw_foreground_depth, draw_parallax_backdrop,
 };
-use ui::hud::{draw_silksong_hud, TitleCard};
+use ui::hud::{draw_silksong_hud, CavernMinimap, TitleCard};
 use vfx::particles::ParticleSystem;
 use vfx::slash::draw_slash_arc;
 use vfx::verlet::VerletCape;
 
 fn window_conf() -> Conf {
     Conf {
-        window_title: "Silk-WASM — Mossgrotto Arena".to_owned(),
+        window_title: "Silk-WASM — Sunken Mossgrotto".to_owned(),
         window_width: 1280,
         window_height: 720,
         window_resizable: true,
         high_dpi: false,
         ..Default::default()
+    }
+}
+
+fn region_for_col(col: usize) -> (usize, &'static str, &'static str) {
+    if col < 24 {
+        (0, "THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY")
+    } else if col < 44 {
+        (1, "SUBTERRANEAN  SHAFTS", "WEEPING  CHIMNEY")
+    } else if col < 72 {
+        (2, "FLOODED  CHASM", "THORNWATER  GAUNTLET")
+    } else if col < 92 {
+        (3, "ANCIENT  RUINS", "SUNKEN  SANCTUARY")
+    } else {
+        (4, "UPPER  GROTTO", "CRYSTAL  ABYSS")
     }
 }
 
@@ -53,6 +68,7 @@ async fn main() {
     let grid = level.grid;
     let instanced = InstancedEnvironment::new(&grid);
     let pbr_arena = PbrArenaRenderer::new(&grid);
+    let water = WaterRenderer::new(&grid);
     let world_w = grid.world_width();
     let world_h = grid.world_height();
     let safe_points = level.safe_points;
@@ -72,7 +88,11 @@ async fn main() {
     let mut input = InputState::new();
     let mut debug = DebugOverlay::default();
     let mut audio = AudioBank::new();
-    let mut title_card = TitleCard::new("THE  SILKEN  SANCTUM", "MOSSGROTTO  ARENA");
+    let mut minimap = CavernMinimap::new(grid.cols, grid.rows);
+    minimap.reveal_around(player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
+    let mut discovered_regions = [false; 5];
+    discovered_regions[0] = true;
+    let mut title_card = TitleCard::new("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
     title_card.trigger();
 
     let mut events = Vec::with_capacity(16);
@@ -106,7 +126,11 @@ async fn main() {
             camera.snap_to(player.aabb.center_x(), player.aabb.center_y(), world_w, world_h);
             clock.reset();
             input.clear_buffers();
-            title_card.trigger();
+            minimap.reset();
+            minimap.reveal_around(player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
+            discovered_regions = [false; 5];
+            discovered_regions[0] = true;
+            title_card.show("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
         }
 
         // Fixed 120Hz simulation loop
@@ -242,7 +266,12 @@ async fn main() {
                             world_w,
                             world_h,
                         );
-                        title_card.trigger();
+                        title_card.show("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
+                    }
+                    PlayerEvent::WaterSplash { x, y, entering, .. } => {
+                        audio.play_splash();
+                        let count = if entering { 11 } else { 7 };
+                        particles.spawn_water_splash(x, y, count);
                     }
                 }
             }
@@ -265,6 +294,15 @@ async fn main() {
             }
 
             input.decay_buffers();
+        }
+
+        // Reveal fog-of-war minimap and announce newly discovered cavern regions
+        minimap.reveal_around(player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
+        let cur_col = (player.aabb.center_x() / grid.tile_size).max(0.0) as usize;
+        let (reg_id, reg_sub, reg_title) = region_for_col(cur_col);
+        if !discovered_regions[reg_id] {
+            discovered_regions[reg_id] = true;
+            title_card.show(reg_sub, reg_title);
         }
 
         // Visual & VFX updates ALWAYS run (even during hitstop)
@@ -316,14 +354,22 @@ async fn main() {
         light_pos[0] = [player.aabb.center_x(), player.aabb.center_y() - 12.0, 82.0, 290.0];
         light_col[0] = [1.0, 0.88, 0.78, 2.3 * hero_boost];
 
-        let mut orb_slot = 1usize;
-        for e in &enemies {
-            if e.kind == EnemyKind::PogoOrb && orb_slot < 5 {
-                let pulse = 1.0 + e.pulse_timer * 2.8 + (time_sec * 3.1 + e.bob_phase).sin() * 0.08;
-                light_pos[orb_slot] = [e.aabb.center_x(), e.aabb.center_y(), 74.0, 320.0];
-                light_col[orb_slot] = [1.0, 0.68, 0.34, 3.6 * pulse];
-                orb_slot += 1;
-            }
+        // Select 4 nearest Silken Bell-Lanterns to the hero for dynamic PBR point lights across the whole cavern
+        let mut orb_candidates: Vec<(f32, &enemy::Enemy)> = enemies
+            .iter()
+            .filter(|e| e.kind == EnemyKind::PogoOrb)
+            .map(|e| {
+                let dx = e.aabb.center_x() - player.aabb.center_x();
+                let dy = e.aabb.center_y() - player.aabb.center_y();
+                (dx * dx + dy * dy, e)
+            })
+            .collect();
+        orb_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (i, (_, e)) in orb_candidates.into_iter().take(4).enumerate() {
+            let slot = i + 1;
+            let pulse = 1.0 + e.pulse_timer * 2.8 + (time_sec * 3.1 + e.bob_phase).sin() * 0.08;
+            light_pos[slot] = [e.aabb.center_x(), e.aabb.center_y(), 74.0, 320.0];
+            light_col[slot] = [1.0, 0.68, 0.34, 3.6 * pulse];
         }
 
         draw_parallax_backdrop(&camera, world_w, world_h, time_sec, &textures);
@@ -350,6 +396,15 @@ async fn main() {
         }
 
         particles.draw_particles();
+        water.draw(
+            mvp,
+            viewport,
+            time_sec,
+            player.aabb.center_x(),
+            player.aabb.center_y(),
+            player.in_water,
+            player.vx,
+        );
         instanced.draw_foliage(
             mvp,
             viewport,
@@ -390,6 +445,14 @@ async fn main() {
         }
 
         draw_silksong_hud(&player, time_sec, &textures);
+        let mut mm_y = 14.0;
+        if !audio.is_unlocked() {
+            mm_y += 32.0;
+        }
+        if input.gamepad_connected {
+            mm_y += 30.0;
+        }
+        minimap.draw(&grid, &player, &enemies, time_sec, mm_y);
         title_card.draw();
         debug.draw_and_update(
             &mut tuning,
@@ -398,7 +461,12 @@ async fn main() {
             clock.hitstop_ticks,
             audio.is_unlocked(),
             input.gamepad_connected,
-            (instanced.foliage_count, instanced.spore_count, pbr_arena.tile_count),
+            (
+                instanced.foliage_count,
+                instanced.spore_count,
+                pbr_arena.tile_count,
+                water.water_count,
+            ),
         );
 
         next_frame().await;

@@ -101,6 +101,26 @@ impl ParticleSystem {
         });
     }
 
+    pub fn spawn_water_splash(&mut self, x: f32, y: f32, count: usize) {
+        for _ in 0..count {
+            let ox = self.rand_range(-10.0, 10.0);
+            let vx = self.rand_range(-165.0, 165.0);
+            let vy = self.rand_range(-270.0, -75.0);
+            let size = self.rand_range(2.8, 5.8);
+            let life = self.rand_range(0.26, 0.50);
+            self.particles.push(Particle {
+                pos: vec2(x + ox, y),
+                vel: vec2(vx, vy),
+                size,
+                life,
+                max_life: life,
+                color: Color::new(0.68, 0.96, 0.94, 0.85),
+                kind: ParticleKind::Dust,
+            });
+        }
+        self.spawn_ring(x, y, 8.0, Color::new(0.76, 0.98, 0.96, 0.72));
+    }
+
     pub fn spawn_dash_ghost(&mut self, x: f32, y: f32, w: f32, h: f32) {
         self.ghosts.push(DashGhost {
             x,

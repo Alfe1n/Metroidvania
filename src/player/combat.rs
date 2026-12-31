@@ -180,7 +180,11 @@ fn check_slash_hits(
                 player.air_dash_available = true;
                 player.silk = (player.silk + 12.0).min(100.0);
                 if killed {
-                    player.rosaries += 15;
+                    player.rosaries += if enemy.kind == crate::enemy::EnemyKind::CavernWasp {
+                        20
+                    } else {
+                        15
+                    };
                 }
                 player.scale_x = 0.78;
                 player.scale_y = 1.26;
@@ -192,7 +196,11 @@ fn check_slash_hits(
             } else {
                 player.silk = (player.silk + 18.0).min(100.0);
                 if killed {
-                    player.rosaries += 15;
+                    player.rosaries += if enemy.kind == crate::enemy::EnemyKind::CavernWasp {
+                        20
+                    } else {
+                        15
+                    };
                 }
                 // Horizontal recoil
                 let recoil_dir = match dir {
@@ -504,5 +512,33 @@ mod tests {
         assert_eq!(player.hp, 5);
         assert!((player.silk - 3.0).abs() < 0.01);
         assert!(events.iter().any(|e| matches!(e, PlayerEvent::BoundHeal { .. })));
+    }
+
+    #[test]
+    fn water_entry_cushions_fall_and_allows_water_leap() {
+        let tuning = TuningParams::default();
+        let mut grid = test_room();
+        for r in 6..11 {
+            for c in 4..10 {
+                grid.tiles[r * grid.cols + c] = TileKind::Water;
+            }
+        }
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(240.0, 260.0, &tuning);
+        player.vy = 500.0;
+
+        // First step enters water -> emits WaterSplash and cushions vy (~240)
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(player.in_water);
+        assert!(player.vy < 320.0, "expected cushioned fall, got {}", player.vy);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::WaterSplash { entering: true, .. })));
+
+        // Press Jump while swimming -> buoyant water-leap upward
+        input.jump_buffer_ticks = 6;
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(player.vy < -500.0, "expected water leap upward, got {}", player.vy);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Jumped)));
     }
 }

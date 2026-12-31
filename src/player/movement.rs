@@ -121,8 +121,26 @@ pub fn update_locomotion(
         player.facing = input.move_x;
     }
 
-    // Horizontal acceleration / deceleration
+    // Horizontal acceleration / deceleration + Water detection
     let grounded = grid.is_grounded(&player.aabb);
+    let now_in_water = grid.overlaps_water(&player.aabb.inset(2.0, 6.0));
+    if now_in_water != player.in_water {
+        let speed = player.vy.abs();
+        if now_in_water {
+            player.vy *= 0.48;
+        }
+        events.push(PlayerEvent::WaterSplash {
+            x: player.aabb.center_x(),
+            y: player.aabb.bottom(),
+            entering: now_in_water,
+            speed,
+        });
+        player.in_water = now_in_water;
+    }
+    if now_in_water {
+        player.air_dash_available = true;
+    }
+
     if grounded {
         player.coyote_timer = tuning.coyote_ms / 1000.0;
         player.wall_coyote_timer = 0.0;
@@ -156,11 +174,12 @@ pub fn update_locomotion(
             // Brief stickiness prevents peeling off 1-2 frames before pressing Jump
             player.vx = 0.0;
         } else {
-            let target_vx = input.move_x as f32 * tuning.run_max_speed;
+            let speed_scale = if now_in_water { 0.78 } else { 1.0 };
+            let target_vx = input.move_x as f32 * tuning.run_max_speed * speed_scale;
             let (accel, decel) = if grounded {
-                (tuning.ground_accel, tuning.ground_decel)
+                (tuning.ground_accel * speed_scale, tuning.ground_decel)
             } else {
-                (tuning.air_accel, tuning.air_decel)
+                (tuning.air_accel * speed_scale, tuning.air_decel)
             };
             let rate = if input.move_x != 0
                 && (target_vx.signum() == player.vx.signum() || player.vx.abs() < 10.0)
@@ -193,7 +212,7 @@ pub fn update_locomotion(
         }
     }
 
-    // Jump check (grounded, coyote time, or wall-jump with wall coyote)
+    // Jump check (grounded, coyote time, buoyant water-leap, or wall-jump with wall coyote)
     if input.jump_buffer_ticks > 0 {
         if grounded || player.coyote_timer > 0.0 {
             input.consume_jump();
@@ -203,6 +222,20 @@ pub fn update_locomotion(
             player.scale_x = 0.78;
             player.scale_y = 1.28;
             events.push(PlayerEvent::Jumped);
+        } else if now_in_water {
+            input.consume_jump();
+            player.vy = tuning.jump_velocity * 0.90;
+            player.air_dash_available = true;
+            player.locomotion = LocomotionState::Airborne;
+            player.scale_x = 0.76;
+            player.scale_y = 1.30;
+            events.push(PlayerEvent::Jumped);
+            events.push(PlayerEvent::WaterSplash {
+                x: player.aabb.center_x(),
+                y: player.aabb.bottom(),
+                entering: false,
+                speed: 240.0,
+            });
         } else {
             let wall_dir = if let LocomotionState::WallSlide { wall_dir } = player.locomotion {
                 Some(wall_dir)
@@ -241,13 +274,18 @@ pub fn update_locomotion(
         player.vy *= tuning.jump_cut_mult;
     }
 
-    // Gravity
-    let gravity = if player.vy < 0.0 {
+    // Gravity (gentler & buoyant while submerged in cavern water)
+    let base_gravity = if player.vy < 0.0 {
         tuning.gravity_rise
     } else {
         tuning.gravity_fall
     };
-    player.vy = (player.vy + gravity * dt).min(tuning.max_fall_speed);
+    let (gravity, fall_cap) = if now_in_water {
+        (base_gravity * 0.42, tuning.max_fall_speed * 0.34)
+    } else {
+        (base_gravity, tuning.max_fall_speed)
+    };
+    player.vy = (player.vy + gravity * dt).min(fall_cap);
 
     // Wall-slide check (airborne, falling or near apex, pressing toward wall or stuck)
     let touch_left = grid.is_touching_wall(&player.aabb, -1);

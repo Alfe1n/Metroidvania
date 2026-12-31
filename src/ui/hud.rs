@@ -1,5 +1,7 @@
 use macroquad::prelude::*;
 
+use crate::enemy::{Enemy, EnemyKind};
+use crate::physics::collision::{TileGrid, TileKind};
 use crate::player::Player;
 use crate::render::textures::GameTextures;
 
@@ -21,6 +23,12 @@ impl TitleCard {
     }
 
     pub fn trigger(&mut self) {
+        self.timer = 0.0;
+    }
+
+    pub fn show(&mut self, subtitle: &'static str, title: &'static str) {
+        self.subtitle = subtitle;
+        self.title = title;
         self.timer = 0.0;
     }
 
@@ -266,4 +274,113 @@ pub fn draw_silksong_hud(player: &Player, time_sec: f32, tex: &GameTextures) {
         18.0,
         Color::new(0.96, 0.94, 0.90, 0.95),
     );
+}
+
+pub struct CavernMinimap {
+    cols: usize,
+    rows: usize,
+    explored: Vec<bool>,
+}
+
+impl CavernMinimap {
+    pub fn new(cols: usize, rows: usize) -> Self {
+        Self {
+            cols,
+            rows,
+            explored: vec![false; cols * rows],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.explored.fill(false);
+    }
+
+    pub fn reveal_around(&mut self, world_x: f32, world_y: f32, tile_size: f32) {
+        let pc = (world_x / tile_size).floor() as isize;
+        let pr = (world_y / tile_size).floor() as isize;
+        let radius = 11isize;
+        let r2 = radius * radius;
+        for dr in -radius..=radius {
+            for dc in -radius..=radius {
+                if dc * dc + dr * dr <= r2 {
+                    let c = pc + dc;
+                    let r = pr + dr;
+                    if c >= 0 && r >= 0 && c < self.cols as isize && r < self.rows as isize {
+                        self.explored[r as usize * self.cols + c as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn draw(
+        &self,
+        grid: &TileGrid,
+        player: &Player,
+        enemies: &[Enemy],
+        time_sec: f32,
+        top_offset_y: f32,
+    ) {
+        let cell = 2.0f32;
+        let mw = self.cols as f32 * cell;
+        let mh = self.rows as f32 * cell;
+        let mx = screen_width() - mw - 14.0;
+        let my = top_offset_y;
+
+        draw_rectangle(mx - 4.0, my - 4.0, mw + 8.0, mh + 8.0, Color::new(0.03, 0.045, 0.05, 0.84));
+        draw_rectangle_lines(
+            mx - 4.0,
+            my - 4.0,
+            mw + 8.0,
+            mh + 8.0,
+            1.4,
+            Color::new(0.76, 0.74, 0.68, 0.82),
+        );
+
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let idx = r * self.cols + c;
+                if !self.explored[idx] {
+                    continue;
+                }
+                let col = match grid.tiles[idx] {
+                    TileKind::Empty => Color::new(0.07, 0.12, 0.12, 0.55),
+                    TileKind::Solid => Color::new(0.42, 0.45, 0.40, 0.92),
+                    TileKind::Water => Color::new(0.18, 0.72, 0.72, 0.92),
+                    TileKind::Spike => Color::new(0.90, 0.24, 0.34, 0.95),
+                    TileKind::OneWay => Color::new(0.84, 0.82, 0.76, 0.80),
+                };
+                draw_rectangle(mx + c as f32 * cell, my + r as f32 * cell, cell, cell, col);
+            }
+        }
+
+        // Discovered bell-lantern pips
+        for e in enemies {
+            if e.kind == EnemyKind::PogoOrb {
+                let ec = (e.aabb.center_x() / grid.tile_size).floor() as isize;
+                let er = (e.aabb.center_y() / grid.tile_size).floor() as isize;
+                if ec >= 0 && er >= 0 && ec < self.cols as isize && er < self.rows as isize {
+                    if self.explored[er as usize * self.cols + ec as usize] {
+                        draw_circle(
+                            mx + ec as f32 * cell + 1.0,
+                            my + er as f32 * cell + 1.0,
+                            1.8,
+                            Color::new(1.0, 0.78, 0.40, 0.95),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Pulsing hero marker
+        let pc = player.aabb.center_x() / grid.tile_size;
+        let pr = player.aabb.center_y() / grid.tile_size;
+        let pulse = 2.6 + 0.9 * (time_sec * 5.5).sin();
+        draw_circle(
+            mx + pc * cell,
+            my + pr * cell,
+            pulse,
+            Color::new(1.0, 0.96, 0.90, 0.98),
+        );
+    }
 }
