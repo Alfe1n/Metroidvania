@@ -24,12 +24,12 @@ use player::{Player, PlayerEvent};
 use render::bloom::BloomRenderer;
 use render::camera::GameCamera;
 use render::color_grading::{ColorGradeParams, ColorGradingRenderer};
-use render::instancing::InstancedEnvironment;
+use render::instancing::{FoliageWakeSim, InstancedEnvironment};
 use render::pbr::PbrArenaRenderer;
 use render::player::{draw_player, PlayerVisualSnapshot};
 use render::textures::GameTextures;
 use render::volumetric::VolumetricRenderer;
-use render::water::WaterRenderer;
+use render::water::{WaterRenderer, WaterWaveSim, WAVE_COLS};
 use render::world::{
     draw_arena_overlays, draw_detailed_enemies, draw_foreground_depth, draw_parallax_backdrop,
 };
@@ -111,9 +111,13 @@ async fn main() {
 
     let mut events = Vec::with_capacity(16);
     let mut dash_ghost_timer = 0.0f32;
+    let mut foliage_wake_timer = 0.0f32;
     let mut time_sec = 0.0f32;
     let mut combat_light = CombatLight::default();
     let mut hit_screen_flash = 0.0f32;
+    let mut foliage_wakes = FoliageWakeSim::default();
+    let mut water_waves = WaterWaveSim::new(&grid);
+    let mut wave_rgba = [128u8; WAVE_COLS * 4];
 
     loop {
         let frame_dt = get_frame_time();
@@ -147,6 +151,8 @@ async fn main() {
             input.clear_buffers();
             minimap.reset();
             minimap.reveal_around(player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
+            foliage_wakes.reset();
+            water_waves.reset();
             discovered_regions = [false; 5];
             discovered_regions[0] = true;
             title_card.show("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
@@ -204,6 +210,11 @@ async fn main() {
                         );
                         cape.impulse(vec2(0.0, impact_vy * 0.45));
                     }
+                    PlayerEvent::Skidded { x, y, dir } => {
+                        particles.spawn_dust(x, y, 4, 75.0);
+                        cape.impulse(vec2(dir as f32 * 240.0, -40.0));
+                        foliage_wakes.push_wake(x, y, dir as f32, 16.0, 72.0);
+                    }
                     PlayerEvent::Dashed { dir } => {
                         audio.play_dash();
                         camera.add_shake(0.22, vec2(dir as f32, 0.0));
@@ -236,6 +247,8 @@ async fn main() {
                         let px = player.aabb.center_x();
                         let py = player.aabb.center_y();
                         particles.spawn_slash_strands(px + ox * 0.7, py + oy * 0.7, dir);
+                        let fdir = if dir == SlashDir::Left { -1.0 } else { 1.0 };
+                        foliage_wakes.push_wake(px + ox, py + oy, fdir, 22.0, 92.0);
                         combat_light.trigger(px + ox, py + oy, [1.0, 0.94, 0.88], 4.6, 260.0, 0.14);
                     }
                     PlayerEvent::HitEnemy { x, y, dir, killed } => {
@@ -317,11 +330,18 @@ async fn main() {
                     }
                     PlayerEvent::WaterSplash { x, y, entering, speed } => {
                         audio.play_water_splash(entering, speed);
+                        let imp = if entering {
+                            -(speed * 0.65).clamp(110.0, 310.0)
+                        } else {
+                            190.0
+                        };
+                        water_waves.splash(x, imp, 2);
                         let count = if entering { 11 } else { 7 };
                         particles.spawn_water_splash(x, y, count);
                     }
                     PlayerEvent::WaterWade { x, y } => {
                         audio.play_water_wade();
+                        water_waves.splash(x, -65.0, 1);
                         particles.spawn_water_splash(x, y, 2);
                     }
                     PlayerEvent::Footstep { .. } => {
@@ -338,7 +358,31 @@ async fn main() {
                 });
             }
 
+            // Guardrail 1: VerletCape, FoliageWakeSim, and WaterWaveSim strictly at 120Hz fixed timestep
+            let cape_anchor = vec2(
+                player.aabb.center_x() - player.facing as f32 * 4.0,
+                player.aabb.y + 15.0,
+            );
+            cape.step_fixed(
+                FIXED_DT,
+                cape_anchor,
+                vec2(player.vx, player.vy),
+                player.facing,
+                player.aabb.bottom(),
+                player.locomotion == LocomotionState::Grounded,
+            );
+            foliage_wakes.step_fixed(FIXED_DT);
+            water_waves.step_fixed(FIXED_DT);
+
             if matches!(player.locomotion, LocomotionState::Dash { .. }) {
+                particles.push_dash_ribbon(player.aabb.center_x(), player.aabb.center_y());
+                foliage_wakes.push_wake(
+                    player.aabb.center_x(),
+                    player.aabb.bottom() - 8.0,
+                    player.facing as f32,
+                    24.0,
+                    88.0,
+                );
                 dash_ghost_timer -= FIXED_DT;
                 if dash_ghost_timer <= 0.0 {
                     dash_ghost_timer = 0.032;
@@ -347,6 +391,18 @@ async fn main() {
                         player.aabb.y,
                         player.aabb.w,
                         player.aabb.h,
+                    );
+                }
+            } else if player.vx.abs() > 80.0 {
+                foliage_wake_timer -= FIXED_DT;
+                if foliage_wake_timer <= 0.0 {
+                    foliage_wake_timer = 0.09;
+                    foliage_wakes.push_wake(
+                        player.aabb.center_x(),
+                        player.aabb.bottom() - 6.0,
+                        player.vx.signum(),
+                        13.0,
+                        64.0,
                     );
                 }
             }
@@ -363,23 +419,11 @@ async fn main() {
             title_card.show(reg_sub, reg_title);
         }
 
-        // Visual & VFX updates ALWAYS run (even during hitstop)
+        // Visual & VFX updates ALWAYS run (even during hitstop); springs/cloth/waves run at 120Hz above
         player.update_visuals(frame_dt, &tuning);
         title_card.update(frame_dt);
         for e in &mut enemies {
             e.update_vfx_timers(frame_dt);
-        }
-        let cape_anchor = vec2(
-            player.aabb.center_x() - player.facing as f32 * 4.0,
-            player.aabb.y + 15.0,
-        );
-        if !clock.in_hitstop() {
-            cape.update(
-                frame_dt,
-                cape_anchor,
-                vec2(player.vx, player.vy),
-                player.facing,
-            );
         }
         combat_light.update(frame_dt, clock.in_hitstop());
         hit_screen_flash = (hit_screen_flash - frame_dt * 12.0).max(0.0);
@@ -506,6 +550,7 @@ async fn main() {
             player.aabb.bottom(),
             player.vx,
             matches!(player.locomotion, LocomotionState::Dash { .. }),
+            foliage_wakes.pack_uniforms(),
         );
         draw_foreground_depth(&camera, world_w, world_h, time_sec);
 
@@ -516,8 +561,10 @@ async fn main() {
             get_internal_gl().flush();
         }
 
-        // Pass 2: Composite world + Water + Volumetric + Bloom into offscreen composite_rt
+        // Pass 2: Composite world + Water (with live 1D spring waves) + Volumetric + Bloom into composite_rt
         color_grading.copy_to_composite(comp_pass);
+        water_waves.encode_rgba8(&mut wave_rgba);
+        water.upload_waves(&wave_rgba);
         water.draw(
             Some(comp_pass),
             rt_mvp,
@@ -525,6 +572,7 @@ async fn main() {
             cam_rect,
             time_sec,
             if debug.enable_reflections { 1.0 } else { 0.0 },
+            world_w,
             player.aabb.center_x(),
             player.aabb.center_y(),
             player.in_water,

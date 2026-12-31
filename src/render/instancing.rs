@@ -38,11 +38,119 @@ pub struct SporeInstance {
     pub color: [f32; 4],
 }
 
+/// Damped-spring wake slot for interactive grass & hanging vines.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FoliageWake {
+    pub x: f32,
+    pub y: f32,
+    pub force_dir: f32,
+    pub amp: f32,
+    pub age: f32,
+    pub radius: f32,
+}
+
+impl FoliageWake {
+    pub fn remaining_energy(&self) -> f32 {
+        if self.amp <= 0.0 || self.age > 0.95 {
+            0.0
+        } else {
+            self.amp * (-self.age * 5.8).exp()
+        }
+    }
+}
+
+/// Fixed 4-slot wake pool; overwrites the lowest-energy / oldest slot to prevent visual snaps.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FoliageWakeSim {
+    pub slots: [FoliageWake; 4],
+}
+
+impl FoliageWakeSim {
+    pub fn reset(&mut self) {
+        self.slots = [FoliageWake::default(); 4];
+    }
+
+    pub fn step_fixed(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let h = dt.clamp(0.0, 0.012);
+        for s in &mut self.slots {
+            if s.amp > 0.0 {
+                s.age += h;
+                if s.age > 0.95 {
+                    *s = FoliageWake::default();
+                }
+            }
+        }
+    }
+
+    pub fn push_wake(&mut self, x: f32, y: f32, force_dir: f32, amp: f32, radius: f32) {
+        if !x.is_finite() || !y.is_finite() || !amp.is_finite() {
+            return;
+        }
+        let dir = if force_dir.abs() < 0.01 { 1.0 } else { force_dir.signum() };
+        let clamped_amp = amp.clamp(0.0, 32.0);
+        let clamped_r = radius.clamp(24.0, 140.0);
+
+        // Smoothly reinforce an active nearby slot instead of wasting a new slot
+        for s in &mut self.slots {
+            if s.amp > 0.0 && s.age < 0.14 && (s.x - x).abs() < 26.0 && (s.y - y).abs() < 28.0 {
+                s.x = s.x * 0.4 + x * 0.6;
+                s.y = s.y * 0.4 + y * 0.6;
+                s.force_dir = dir;
+                s.amp = s.amp.max(clamped_amp);
+                s.radius = s.radius.max(clamped_r);
+                s.age = s.age * 0.35;
+                return;
+            }
+        }
+
+        // Guardrail 4: overwrite slot with lowest remaining energy (tie-break: oldest)
+        let mut best_idx = 0usize;
+        let mut best_energy = self.slots[0].remaining_energy();
+        let mut best_age = self.slots[0].age;
+        for i in 1..4 {
+            let e = self.slots[i].remaining_energy();
+            let a = self.slots[i].age;
+            if e < best_energy - 1e-4 || ((e - best_energy).abs() <= 1e-4 && a > best_age) {
+                best_idx = i;
+                best_energy = e;
+                best_age = a;
+            }
+        }
+        self.slots[best_idx] = FoliageWake {
+            x,
+            y,
+            force_dir: dir,
+            amp: clamped_amp,
+            age: 0.0,
+            radius: clamped_r,
+        };
+    }
+
+    pub fn pack_uniforms(&self) -> [[f32; 4]; 4] {
+        let mut out = [[0.0f32; 4]; 4];
+        for i in 0..4 {
+            let s = self.slots[i];
+            if s.amp > 0.0 && s.radius > 1.0 {
+                let osc = s.amp * (-s.age * 5.8).exp() * (s.age * 14.5).cos();
+                out[i] = [s.x, s.y, s.force_dir * osc, s.radius];
+            }
+        }
+        out
+    }
+}
+
 #[repr(C)]
 struct FoliageUniforms {
     u_mvp: [f32; 16],
     u_params: [f32; 4], // [time_sec, 0, 0, 0]
     u_player: [f32; 4], // [player_x, player_y, player_vx, dash_boost]
+    u_wake0: [f32; 4],
+    u_wake1: [f32; 4],
+    u_wake2: [f32; 4],
+    u_wake3: [f32; 4],
 }
 
 #[repr(C)]
@@ -85,31 +193,49 @@ attribute vec4 i_style;
 uniform mat4 u_mvp;
 uniform vec4 u_params;
 uniform vec4 u_player;
+uniform vec4 u_wake0;
+uniform vec4 u_wake1;
+uniform vec4 u_wake2;
+uniform vec4 u_wake3;
 
 varying float v_t;
 varying float v_hue;
 varying float v_dir;
+
+float eval_wake(vec2 blade_pos, vec4 wake) {
+    if (wake.w <= 1.0) {
+        return 0.0;
+    }
+    vec2 d = blade_pos - wake.xy;
+    float dist = length(d);
+    float infl = clamp(1.0 - dist / wake.w, 0.0, 1.0);
+    return infl * infl * wake.z;
+}
 
 void main() {
     float t = a_local.y;
     float bend = t * t;
     float time = u_params.x;
 
-    float wind = sin(time * 2.3 + i_pos_size.x * 0.028 + i_style.y) * 4.5
-               + sin(time * 4.7 + i_style.y * 2.1) * 1.4;
+    float wind = sin(time * 2.1 + i_pos_size.x * 0.026 + i_style.y) * 4.4
+               + sin(time * 4.4 + i_style.y * 2.1 + i_pos_size.y * 0.015) * 1.5;
 
-    float sway = i_style.x + wind * (i_style.w < 0.0 ? 1.0 : 1.35);
+    float sway = i_style.x + wind * (i_style.w < 0.0 ? 1.0 : 1.38);
 
-    // Real-time GPU player wake interaction for upward floor grass
-    if (i_style.w < 0.0) {
-        vec2 d = i_pos_size.xy - u_player.xy;
-        float dist = length(d);
-        if (dist < 58.0) {
-            float influence = 1.0 - dist / 58.0;
-            float push_dir = abs(u_player.z) > 15.0 ? sign(u_player.z) : (d.x >= 0.0 ? 1.0 : -1.0);
-            sway += influence * push_dir * (11.0 + u_player.w * 10.0);
-        }
+    // Gentle immediate parting right around hero body (grass & hanging vines)
+    vec2 d = i_pos_size.xy - u_player.xy;
+    float dist = length(d);
+    if (dist < 44.0) {
+        float influence = 1.0 - dist / 44.0;
+        float push_dir = abs(u_player.z) > 15.0 ? sign(u_player.z) : (d.x >= 0.0 ? 1.0 : -1.0);
+        sway += influence * push_dir * (8.5 + u_player.w * 7.5);
     }
+
+    // 4-slot damped-spring wake impulses (grass AND hanging ceiling vines)
+    sway += eval_wake(i_pos_size.xy, u_wake0);
+    sway += eval_wake(i_pos_size.xy, u_wake1);
+    sway += eval_wake(i_pos_size.xy, u_wake2);
+    sway += eval_wake(i_pos_size.xy, u_wake3);
 
     vec2 world = vec2(
         i_pos_size.x + a_local.x * i_pos_size.z + sway * bend,
@@ -339,6 +465,10 @@ impl InstancedEnvironment {
                             UniformDesc::new("u_mvp", UniformType::Mat4),
                             UniformDesc::new("u_params", UniformType::Float4),
                             UniformDesc::new("u_player", UniformType::Float4),
+                            UniformDesc::new("u_wake0", UniformType::Float4),
+                            UniformDesc::new("u_wake1", UniformType::Float4),
+                            UniformDesc::new("u_wake2", UniformType::Float4),
+                            UniformDesc::new("u_wake3", UniformType::Float4),
                         ],
                     },
                 },
@@ -479,6 +609,7 @@ impl InstancedEnvironment {
         player_y: f32,
         player_vx: f32,
         is_dashing: bool,
+        wakes: [[f32; 4]; 4],
     ) {
         if self.foliage_count == 0 {
             return;
@@ -499,6 +630,10 @@ impl InstancedEnvironment {
                 player_vx,
                 if is_dashing { 1.0 } else { 0.0 },
             ],
+            u_wake0: wakes[0],
+            u_wake1: wakes[1],
+            u_wake2: wakes[2],
+            u_wake3: wakes[3],
         };
         ctx.apply_uniforms(UniformsSource::table(&uniforms));
         ctx.draw(0, BLADE_INDICES.len() as i32, self.foliage_count as i32);
@@ -552,5 +687,22 @@ mod tests {
             assert!(s.seed[2] > 0.0);
             assert!(s.seed[3] > 0.0);
         }
+    }
+
+    #[test]
+    fn foliage_wake_overwrites_lowest_energy_slot() {
+        let mut sim = FoliageWakeSim::default();
+        sim.push_wake(100.0, 700.0, 1.0, 20.0, 64.0);
+        sim.push_wake(200.0, 700.0, 1.0, 22.0, 64.0);
+        sim.push_wake(300.0, 700.0, 1.0, 24.0, 64.0);
+        sim.push_wake(400.0, 700.0, 1.0, 26.0, 64.0);
+        // Age all slots, then make slot 2 clearly lowest energy
+        for _ in 0..10 {
+            sim.step_fixed(1.0 / 120.0);
+        }
+        sim.slots[2].age = 0.65;
+        sim.push_wake(500.0, 700.0, -1.0, 18.0, 64.0);
+        assert!((sim.slots[2].x - 500.0).abs() < 0.01, "expected lowest-energy slot 2 overwritten");
+        assert!((sim.slots[3].x - 400.0).abs() < 0.01, "strong slot 3 must stay intact");
     }
 }

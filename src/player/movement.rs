@@ -81,8 +81,11 @@ pub fn update_locomotion(
             timer: tuning.dash_duration_ms / 1000.0,
         };
         player.dash_cooldown = tuning.dash_cooldown_ms / 1000.0;
-        player.scale_x = 1.38;
-        player.scale_y = 0.72;
+        player.squash_spring.val = -0.26;
+        player.squash_spring.vel = -2.0;
+        player.lean_spring.val = dash_dir as f32 * 0.28;
+        player.scale_x = 1.34;
+        player.scale_y = 0.74;
         events.push(PlayerEvent::Dashed { dir: dash_dir });
         return;
     }
@@ -212,6 +215,17 @@ pub fn update_locomotion(
             {
                 accel
             } else if input.move_x != 0 {
+                if grounded && player.vx.abs() > 170.0 && (input.move_x as f32 * player.vx) < 0.0 {
+                    player.skid_timer = 0.14;
+                    if player.skid_dust_timer <= 0.0 {
+                        player.skid_dust_timer = 0.045;
+                        events.push(PlayerEvent::Skidded {
+                            x: player.aabb.center_x(),
+                            y: player.aabb.bottom(),
+                            dir: player.vx.signum() as i8,
+                        });
+                    }
+                }
                 accel * 1.45 // snappy turn-around
             } else {
                 decel
@@ -245,16 +259,20 @@ pub fn update_locomotion(
             player.vy = tuning.jump_velocity;
             player.coyote_timer = 0.0;
             player.locomotion = LocomotionState::Airborne;
-            player.scale_x = 0.78;
-            player.scale_y = 1.28;
+            player.squash_spring.val = 0.24;
+            player.squash_spring.vel = 1.6;
+            player.scale_x = 0.80;
+            player.scale_y = 1.24;
             events.push(PlayerEvent::Jumped);
         } else if now_in_water {
             input.consume_jump();
             player.vy = tuning.jump_velocity * 0.90;
             player.air_dash_available = true;
             player.locomotion = LocomotionState::Airborne;
-            player.scale_x = 0.76;
-            player.scale_y = 1.30;
+            player.squash_spring.val = 0.26;
+            player.squash_spring.vel = 1.7;
+            player.scale_x = 0.78;
+            player.scale_y = 1.26;
             events.push(PlayerEvent::Jumped);
             if player.water_splash_cooldown <= 0.0 {
                 player.water_splash_cooldown = 0.34;
@@ -291,8 +309,10 @@ pub fn update_locomotion(
                 player.wall_stick_dir = 0;
                 player.air_dash_available = true;
                 player.locomotion = LocomotionState::Airborne;
-                player.scale_x = 0.76;
-                player.scale_y = 1.30;
+                player.squash_spring.val = 0.25;
+                player.squash_spring.vel = 1.6;
+                player.scale_x = 0.78;
+                player.scale_y = 1.25;
                 events.push(PlayerEvent::WallJumped { wall_dir: wd });
             }
         }
@@ -363,9 +383,12 @@ pub fn update_locomotion(
         player.vy = 0.0;
     }
     if res.hit_floor {
-        if !was_grounded && prev_vy > 140.0 {
-            player.scale_x = 1.24 + (prev_vy / 1600.0).clamp(0.0, 0.16);
-            player.scale_y = 0.78 - (prev_vy / 2600.0).clamp(0.0, 0.10);
+        if !was_grounded && prev_vy > 120.0 {
+            let s = ((prev_vy - 120.0) / 700.0).clamp(0.08, 0.30);
+            player.squash_spring.val = -s;
+            player.squash_spring.vel = -s * 7.5;
+            player.scale_x = (1.0 + s * 0.85).clamp(1.0, 1.34);
+            player.scale_y = (1.0 - s).clamp(0.72, 1.0);
             events.push(PlayerEvent::Landed { impact_vy: prev_vy });
         }
         player.vy = 0.0;

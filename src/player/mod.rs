@@ -10,11 +10,40 @@ use crate::physics::collision::TileGrid;
 
 use self::fsm::{ActionState, LocomotionState, SlashDir};
 
+/// Critically-damped / snappy 1D spring-damper stepped purely at 120Hz.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Spring1D {
+    pub val: f32,
+    pub vel: f32,
+}
+
+impl Spring1D {
+    pub fn reset(&mut self, val: f32) {
+        self.val = val;
+        self.vel = 0.0;
+    }
+
+    pub fn step(&mut self, target: f32, stiffness: f32, damping: f32, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 || !target.is_finite() {
+            return;
+        }
+        if !self.val.is_finite() || !self.vel.is_finite() {
+            self.reset(target);
+            return;
+        }
+        let h = dt.clamp(0.0, 0.012);
+        let accel = (target - self.val) * stiffness - self.vel * damping;
+        self.vel = (self.vel + accel * h).clamp(-16.0, 16.0);
+        self.val = (self.val + self.vel * h).clamp(-2.0, 2.0);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum PlayerEvent {
     Jumped,
     WallJumped { wall_dir: i8 },
     Landed { impact_vy: f32 },
+    Skidded { x: f32, y: f32, dir: i8 },
     Dashed { dir: i8 },
     WallSlideTick { wall_dir: i8 },
     Slashed { dir: SlashDir },
@@ -70,7 +99,19 @@ pub struct Player {
     pub bind_flash_timer: f32,
     pub respawn_fade_timer: f32,
 
-    // Visual spring state (updated outside hitstop too)
+    // Procedural kinematics & continuous pose blending (120Hz fixed timestep)
+    pub squash_spring: Spring1D,
+    pub lean_spring: Spring1D,
+    pub run_blend: f32,
+    pub air_blend: f32,
+    pub wall_blend: f32,
+    pub dash_blend: f32,
+    pub skid_timer: f32,
+    pub skid_dust_timer: f32,
+    pub breath_time: f32,
+    pub slash_anticipation: f32,
+
+    // Visual spring state (derived from fixed-timestep springs)
     pub scale_x: f32,
     pub scale_y: f32,
     pub lean_angle: f32,
@@ -118,6 +159,16 @@ impl Player {
             mask_shake_timer: 0.0,
             bind_flash_timer: 0.0,
             respawn_fade_timer: 0.0,
+            squash_spring: Spring1D::default(),
+            lean_spring: Spring1D::default(),
+            run_blend: 0.0,
+            air_blend: 0.0,
+            wall_blend: 0.0,
+            dash_blend: 0.0,
+            skid_timer: 0.0,
+            skid_dust_timer: 0.0,
+            breath_time: 0.0,
+            slash_anticipation: 0.0,
             scale_x: 1.0,
             scale_y: 1.0,
             lean_angle: 0.0,
@@ -152,6 +203,16 @@ impl Player {
         self.water_splash_cooldown = 0.0;
         self.water_wade_timer = 0.0;
         self.footstep_timer = 0.0;
+        self.squash_spring.reset(0.0);
+        self.lean_spring.reset(0.0);
+        self.run_blend = 0.0;
+        self.air_blend = 0.0;
+        self.wall_blend = 0.0;
+        self.dash_blend = 0.0;
+        self.skid_timer = 0.0;
+        self.skid_dust_timer = 0.0;
+        self.breath_time = 0.0;
+        self.slash_anticipation = 0.0;
         self.scale_x = 1.0;
         self.scale_y = 1.0;
         self.lean_angle = 0.0;
@@ -292,12 +353,54 @@ impl Player {
             }
         }
 
-        // Run animation phase
+        // Run animation phase & 120Hz critically-damped procedural kinematics
         if self.locomotion == LocomotionState::Grounded && self.vx.abs() > 25.0 {
             self.run_cycle += dt * (self.vx.abs() / tuning.run_max_speed) * 14.0;
         } else {
             self.run_cycle = 0.0;
         }
+
+        let target_run = if self.locomotion == LocomotionState::Grounded && self.vx.abs() > 22.0 {
+            (self.vx.abs() / (tuning.run_max_speed * 0.65)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target_air = if self.locomotion == LocomotionState::Airborne { 1.0 } else { 0.0 };
+        let target_wall = if matches!(self.locomotion, LocomotionState::WallSlide { .. }) { 1.0 } else { 0.0 };
+        let target_dash = if matches!(self.locomotion, LocomotionState::Dash { .. }) { 1.0 } else { 0.0 };
+        let blend_k = (dt * 18.0).clamp(0.0, 1.0);
+        self.run_blend += (target_run - self.run_blend) * blend_k;
+        self.air_blend += (target_air - self.air_blend) * blend_k;
+        self.wall_blend += (target_wall - self.wall_blend) * blend_k;
+        self.dash_blend += (target_dash - self.dash_blend) * (dt * 24.0).clamp(0.0, 1.0);
+
+        self.skid_timer = (self.skid_timer - dt).max(0.0);
+        self.skid_dust_timer = (self.skid_dust_timer - dt).max(0.0);
+        self.breath_time += dt * 2.5;
+        if !matches!(self.action, ActionState::SlashStartup { .. }) {
+            self.slash_anticipation = (self.slash_anticipation - dt * 22.0).max(0.0);
+        }
+
+        // Snappy Silksong critically-damped squash-stretch & lean springs (zeta ~0.92..0.96)
+        let target_lean = if self.skid_timer > 0.0 {
+            -self.vx.signum() * 0.22
+        } else {
+            match self.locomotion {
+                LocomotionState::Dash { dir, .. } => dir as f32 * 0.28,
+                LocomotionState::WallSlide { wall_dir } => -(wall_dir as f32) * 0.10,
+                _ => (self.vx / tuning.run_max_speed).clamp(-1.0, 1.0) * 0.17,
+            }
+        };
+        let squash_target = if self.slash_anticipation > 0.01 {
+            -0.09 * self.slash_anticipation
+        } else {
+            0.0
+        };
+        self.squash_spring.step(squash_target, 380.0, 36.0, dt);
+        self.lean_spring.step(target_lean, 280.0, 32.0, dt);
+        self.scale_y = (1.0 + self.squash_spring.val).clamp(0.72, 1.32);
+        self.scale_x = (1.0 - self.squash_spring.val * 0.85).clamp(0.74, 1.34);
+        self.lean_angle = self.lean_spring.val.clamp(-0.34, 0.34);
 
         request_hitstop
     }
@@ -318,6 +421,10 @@ impl Player {
         self.water_splash_cooldown = 0.0;
         self.water_wade_timer = 0.0;
         self.footstep_timer = 0.0;
+        self.squash_spring.reset(0.24);
+        self.lean_spring.reset(0.0);
+        self.skid_timer = 0.0;
+        self.slash_anticipation = 0.0;
         self.invuln_timer = 0.75;
         self.hit_flash_timer = 0.25;
         self.scale_x = 0.75;
@@ -333,19 +440,8 @@ impl Player {
         self.trigger_hazard_respawn();
     }
 
-    /// Updates visual springs & slash fade even during hitstop.
-    pub fn update_visuals(&mut self, dt: f32, tuning: &TuningParams) {
-        let spring = (16.0 * dt).min(1.0);
-        self.scale_x += (1.0 - self.scale_x) * spring;
-        self.scale_y += (1.0 - self.scale_y) * spring;
-
-        let target_lean = match self.locomotion {
-            LocomotionState::Dash { dir, .. } => dir as f32 * 0.24,
-            LocomotionState::WallSlide { wall_dir } => -(wall_dir as f32) * 0.08,
-            _ => (self.vx / tuning.run_max_speed).clamp(-1.0, 1.0) * 0.14,
-        };
-        self.lean_angle += (target_lean - self.lean_angle) * (14.0 * dt).min(1.0);
-
+    /// Updates visual flash & slash fade timers even during hitstop (springs run strictly at 120Hz).
+    pub fn update_visuals(&mut self, dt: f32, _tuning: &TuningParams) {
         self.hit_flash_timer = (self.hit_flash_timer - dt).max(0.0);
         self.slash_arc_timer = (self.slash_arc_timer - dt).max(0.0);
         self.mask_shake_timer = (self.mask_shake_timer - dt).max(0.0);

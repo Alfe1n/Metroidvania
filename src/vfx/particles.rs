@@ -44,9 +44,77 @@ struct DashGhost {
     max_life: f32,
 }
 
+const RIBBON_LEN: usize = 14;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DashRibbon {
+    pts: [Vec2; RIBBON_LEN],
+    life: [f32; RIBBON_LEN],
+    head: usize,
+    count: usize,
+}
+
+impl DashRibbon {
+    fn push(&mut self, pos: Vec2) {
+        self.head = (self.head + 1) % RIBBON_LEN;
+        self.pts[self.head] = pos;
+        self.life[self.head] = 0.16;
+        if self.count < RIBBON_LEN {
+            self.count += 1;
+        }
+    }
+
+    fn update(&mut self, dt: f32) {
+        for l in &mut self.life {
+            if *l > 0.0 {
+                *l = (*l - dt).max(0.0);
+            }
+        }
+        let mut alive = 0usize;
+        for i in 0..self.count {
+            let idx = (self.head + RIBBON_LEN - i) % RIBBON_LEN;
+            if self.life[idx] > 0.0 {
+                alive = i + 1;
+            }
+        }
+        self.count = alive;
+    }
+
+    fn draw(&self) {
+        if self.count < 2 {
+            return;
+        }
+        for i in 0..self.count - 1 {
+            let i0 = (self.head + RIBBON_LEN - i) % RIBBON_LEN;
+            let i1 = (self.head + RIBBON_LEN - (i + 1)) % RIBBON_LEN;
+            let a0 = (self.life[i0] / 0.16).clamp(0.0, 1.0);
+            let a1 = (self.life[i1] / 0.16).clamp(0.0, 1.0);
+            if a0 <= 0.01 || a1 <= 0.01 {
+                continue;
+            }
+            let p0 = self.pts[i0];
+            let p1 = self.pts[i1];
+            let seg = p0 - p1;
+            let len = seg.length();
+            if len < 0.5 || len > 160.0 {
+                continue;
+            }
+            let norm = vec2(-seg.y / len, seg.x / len);
+            let w0 = 7.5 * a0;
+            let w1 = 7.5 * a1;
+            let col_outer = Color::new(0.98, 0.34, 0.48, a0 * 0.42);
+            let col_core = Color::new(1.0, 0.96, 0.92, a0 * 0.78);
+            draw_triangle(p0 + norm * w0, p0 - norm * w0, p1 + norm * w1, col_outer);
+            draw_triangle(p0 - norm * w0, p1 - norm * w1, p1 + norm * w1, col_outer);
+            draw_line(p0.x, p0.y, p1.x, p1.y, 2.2 * a0 + 0.5, col_core);
+        }
+    }
+}
+
 pub struct ParticleSystem {
     particles: Vec<Particle>,
     ghosts: Vec<DashGhost>,
+    ribbon: DashRibbon,
     seed: u32,
 }
 
@@ -55,8 +123,13 @@ impl ParticleSystem {
         Self {
             particles: Vec::with_capacity(384),
             ghosts: Vec::with_capacity(24),
+            ribbon: DashRibbon::default(),
             seed: 0xA3C5_9AC3,
         }
+    }
+
+    pub fn push_dash_ribbon(&mut self, x: f32, y: f32) {
+        self.ribbon.push(vec2(x, y));
     }
 
     fn rand01(&mut self) -> f32 {
@@ -413,9 +486,11 @@ impl ParticleSystem {
             g.life -= dt;
         }
         self.ghosts.retain(|g| g.life > 0.0);
+        self.ribbon.update(dt);
     }
 
     pub fn draw_ghosts(&self) {
+        self.ribbon.draw();
         for g in &self.ghosts {
             let a = (g.life / g.max_life).clamp(0.0, 1.0) * 0.38;
             let cx = g.x + g.w * 0.5;
@@ -515,5 +590,18 @@ mod tests {
             ps.update(1.0 / 60.0);
         }
         assert_eq!(ps.particles.len(), 0, "expected all particles expired");
+    }
+
+    #[test]
+    fn dash_ribbon_records_and_decays_without_heap_growth() {
+        let mut ps = ParticleSystem::new();
+        for i in 0..20 {
+            ps.push_dash_ribbon(i as f32 * 8.0, 100.0);
+        }
+        assert_eq!(ps.ribbon.count, RIBBON_LEN);
+        for _ in 0..20 {
+            ps.update(1.0 / 60.0);
+        }
+        assert_eq!(ps.ribbon.count, 0, "expected dash ribbon to fade cleanly");
     }
 }

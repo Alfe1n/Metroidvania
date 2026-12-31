@@ -27,6 +27,13 @@ pub struct PlayerVisualSnapshot {
     pub slash_progress: Option<f32>,
     pub air_dash_ready: bool,
     pub bind_flash: f32,
+    pub run_blend: f32,
+    pub air_blend: f32,
+    pub wall_blend: f32,
+    pub dash_blend: f32,
+    pub skid_blend: f32,
+    pub breath_phase: f32,
+    pub slash_anticipation: f32,
 }
 
 impl PlayerVisualSnapshot {
@@ -50,6 +57,13 @@ impl PlayerVisualSnapshot {
             slash_progress: p.slash_arc_progress(),
             air_dash_ready: p.air_dash_available,
             bind_flash: p.bind_flash_timer,
+            run_blend: p.run_blend,
+            air_blend: p.air_blend,
+            wall_blend: p.wall_blend,
+            dash_blend: p.dash_blend,
+            skid_blend: (p.skid_timer / 0.14).clamp(0.0, 1.0),
+            breath_phase: p.breath_time,
+            slash_anticipation: p.slash_anticipation,
         }
     }
 }
@@ -89,12 +103,24 @@ pub fn draw_player(snap: &PlayerVisualSnapshot, tex: &GameTextures) {
 
     let sx = snap.scale_x;
     let sy = snap.scale_y;
-    let bob = if snap.locomotion == LocomotionState::Grounded {
-        (snap.run_cycle.sin().abs()) * -3.0
+    let idle_w = (1.0 - snap.run_blend) * (1.0 - snap.air_blend) * (1.0 - snap.dash_blend);
+    let breath_bob = snap.breath_phase.sin() * 1.15 * idle_w;
+    let run_bob = (snap.run_cycle.sin().abs()) * -3.4 * snap.run_blend;
+    let bob = run_bob + breath_bob;
+    let lean = snap.lean_angle * 20.0;
+
+    // Micro-anticipation coil opposite slash direction during 20ms SlashStartup
+    let (antic_x, antic_y) = if snap.slash_anticipation > 0.01 {
+        let pull = snap.slash_anticipation * 7.0;
+        match snap.slash_dir {
+            SlashDir::Right => (-pull, 1.5 * snap.slash_anticipation),
+            SlashDir::Left => (pull, 1.5 * snap.slash_anticipation),
+            SlashDir::Up => (0.0, pull * 0.8),
+            SlashDir::Down => (0.0, -pull * 0.6),
+        }
     } else {
-        0.0
+        (0.0, 0.0)
     };
-    let lean = snap.lean_angle * 18.0;
 
     // Subtle warm hero backlight aura so protagonist pops against mossy stone
     draw_texture_ex(
@@ -143,33 +169,36 @@ pub fn draw_player(snap: &PlayerVisualSnapshot, tex: &GameTextures) {
         );
     }
 
-    // Little animated legs
-    let leg_stride = if snap.locomotion == LocomotionState::Grounded {
-        snap.run_cycle.sin() * 6.0
-    } else if snap.locomotion == LocomotionState::Airborne {
-        2.5 * f
-    } else {
-        0.0
-    };
+    // Smoothly blended legs (idle <-> run <-> air <-> wall-slide <-> dash <-> skid brake)
+    let run_stride = snap.run_cycle.sin() * 6.8 * snap.run_blend;
+    let air_tuck_x = 3.2 * f * snap.air_blend;
+    let air_tuck_y = -4.2 * snap.air_blend;
+    let wall_brace_x = 4.5 * f * snap.wall_blend;
+    let dash_trail_x = -8.0 * f * snap.dash_blend;
+    let skid_brace_x = 5.0 * f * snap.skid_blend;
+    let leg_l_dx = run_stride + air_tuck_x + wall_brace_x + dash_trail_x + skid_brace_x;
+    let leg_r_dx = -run_stride - air_tuck_x * 0.4 + wall_brace_x * 0.3 + dash_trail_x - skid_brace_x * 0.2;
+    let leg_y_off = air_tuck_y * (1.0 - snap.dash_blend * 0.5);
+
     draw_line(
         base_x - 3.0 * sx,
         feet_y - 12.0 * sy + bob,
-        base_x - 4.0 * sx + leg_stride,
-        feet_y,
+        base_x - 4.0 * sx + leg_l_dx,
+        feet_y + leg_y_off,
         3.2,
         body_color,
     );
     draw_line(
         base_x + 3.0 * sx,
         feet_y - 12.0 * sy + bob,
-        base_x + 4.0 * sx - leg_stride,
-        feet_y,
+        base_x + 4.0 * sx + leg_r_dx,
+        feet_y + leg_y_off * 0.65,
         3.2,
         body_color,
     );
 
     // Two-tone layered crimson dress/torso cloak (Silksong silhouette)
-    let shoulder = vec2(base_x + lean * 0.45, feet_y - 28.0 * sy + bob);
+    let shoulder = vec2(base_x + lean * 0.45 + antic_x * 0.6, feet_y - 28.0 * sy + bob + antic_y * 0.5);
     let hem_y = feet_y - 7.0 * sy + bob;
     let hem_l = vec2(base_x - 14.0 * sx - lean * 0.25, hem_y);
     let hem_r = vec2(base_x + 14.0 * sx - lean * 0.25, hem_y);
@@ -181,7 +210,7 @@ pub fn draw_player(snap: &PlayerVisualSnapshot, tex: &GameTextures) {
     draw_line(shoulder.x, shoulder.y, hem_r.x, hem_r.y, 1.8, cloak_hi);
 
     // Shaded pale ivory pointed mask with twin curved horns
-    let head_c = vec2(base_x + lean * 0.72, feet_y - 36.0 * sy + bob);
+    let head_c = vec2(base_x + lean * 0.72 + antic_x * 0.45, feet_y - 36.0 * sy + bob + antic_y * 0.35);
     let horn_l_tip = head_c + vec2(-10.0 * sx + lean * 0.15, -21.0 * sy);
     let horn_r_tip = head_c + vec2(10.0 * sx + lean * 0.15, -21.0 * sy);
     let horn_l_b1 = head_c + vec2(-8.2 * sx, -4.0 * sy);

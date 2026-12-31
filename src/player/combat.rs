@@ -77,6 +77,9 @@ pub fn update_action(
                 player.slash_arc_duration =
                     (tuning.slash_active_ms + tuning.slash_recovery_ms) / 1000.0;
                 player.slash_cooldown = tuning.slash_cooldown_ms / 1000.0;
+                player.slash_anticipation = 0.15;
+                player.squash_spring.val = -0.09;
+                player.squash_spring.vel = -0.8;
                 player.action = ActionState::SlashStartup {
                     dir,
                     timer: tuning.slash_startup_ms / 1000.0,
@@ -85,7 +88,10 @@ pub fn update_action(
         }
         ActionState::SlashStartup { dir, timer } => {
             let next = timer - dt;
+            let dur = (tuning.slash_startup_ms / 1000.0).max(0.001);
+            player.slash_anticipation = (1.0 - (next / dur).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             if next <= 0.0 {
+                player.slash_anticipation = 0.0;
                 player.slash_arc_timer = player.slash_arc_duration;
                 events.push(PlayerEvent::Slashed { dir });
                 player.action = ActionState::SlashActive {
@@ -186,8 +192,10 @@ fn check_slash_hits(
                         15
                     };
                 }
-                player.scale_x = 0.78;
-                player.scale_y = 1.26;
+                player.squash_spring.val = 0.24;
+                player.squash_spring.vel = 1.5;
+                player.scale_x = 0.80;
+                player.scale_y = 1.24;
                 events.push(PlayerEvent::Pogoed {
                     x: hx,
                     y: hy,
@@ -228,8 +236,10 @@ fn check_slash_hits(
             player.vy = tuning.pogo_velocity;
             player.air_dash_available = true;
             player.silk = (player.silk + 6.0).min(100.0);
-            player.scale_x = 0.78;
-            player.scale_y = 1.26;
+            player.squash_spring.val = 0.24;
+            player.squash_spring.vel = 1.5;
+            player.scale_x = 0.80;
+            player.scale_y = 1.24;
             trigger_hitstop = true;
             events.push(PlayerEvent::Pogoed {
                 x: hitbox.center_x(),
@@ -572,5 +582,31 @@ mod tests {
             splash_count, 1,
             "expected exactly 1 splash on water leap exit, got {splash_count} ({events:?})"
         );
+    }
+
+    #[test]
+    fn spring_damper_is_snappy_and_skid_emits_event() {
+        let mut sp = crate::player::Spring1D { val: -0.28, vel: -1.8 };
+        for _ in 0..36 {
+            sp.step(0.0, 380.0, 36.0, FIXED_DT);
+        }
+        assert!(sp.val.abs() < 0.03, "expected snappy critically-damped settle, got {}", sp.val);
+
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(200.0, 396.0, &tuning);
+        player.locomotion = LocomotionState::Grounded;
+        player.vx = 320.0;
+        input.move_x = -1;
+
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(
+            events.iter().any(|e| matches!(e, PlayerEvent::Skidded { .. })),
+            "expected Skidded event on sudden turnaround, got {events:?}"
+        );
+        assert!(player.skid_timer > 0.0);
     }
 }
