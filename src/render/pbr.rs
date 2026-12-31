@@ -1,7 +1,7 @@
 use macroquad::miniquad::{
     Bindings, BlendFactor, BlendState, BlendValue, BufferLayout, BufferSource, BufferType,
     BufferUsage, Equation, FilterMode, MipmapFilterMode, PassAction, Pipeline, PipelineParams,
-    ShaderMeta, ShaderSource, TextureId, UniformBlockLayout, UniformDesc, UniformType,
+    RenderPass, ShaderMeta, ShaderSource, TextureId, UniformBlockLayout, UniformDesc, UniformType,
     UniformsSource, VertexAttribute, VertexFormat, VertexStep,
 };
 use macroquad::prelude::*;
@@ -776,8 +776,10 @@ impl PbrArenaRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
+        render_pass: Option<RenderPass>,
         mvp: Mat4,
         viewport: (i32, i32, i32, i32),
         time_sec: f32,
@@ -791,7 +793,7 @@ impl PbrArenaRenderer {
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();
         let ctx = &mut *gl.quad_context;
-        ctx.begin_default_pass(PassAction::Nothing);
+        ctx.begin_pass(render_pass, PassAction::Nothing);
         ctx.apply_viewport(viewport.0, viewport.1, viewport.2, viewport.3);
         ctx.apply_pipeline(&self.pipeline);
         ctx.apply_bindings(&self.bindings);

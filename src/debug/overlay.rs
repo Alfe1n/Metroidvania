@@ -8,6 +8,7 @@ pub struct DebugOverlay {
     pub show_hitboxes: bool,
     pub show_intgrid: bool,
     pub show_verlet: bool,
+    pub enable_reflections: bool,
     pub pbr_debug_mode: u8, // 0 Final PBR, 1 Albedo, 2 Normal Map, 3 ORM
     active_slider: Option<usize>,
 }
@@ -19,6 +20,7 @@ impl Default for DebugOverlay {
             show_hitboxes: false,
             show_intgrid: false,
             show_verlet: false,
+            enable_reflections: true,
             pbr_debug_mode: 0,
             active_slider: None,
         }
@@ -74,7 +76,7 @@ impl DebugOverlay {
         let px = 16.0;
         let py = 112.0;
         let pw = 340.0;
-        let ph = 562.0;
+        let ph = 594.0;
 
         draw_rectangle(px, py, pw, ph, Color::new(0.05, 0.06, 0.10, 0.92));
         draw_rectangle_lines(px, py, pw, ph, 1.5, Color::new(0.82, 0.25, 0.36, 0.85));
@@ -156,10 +158,11 @@ impl DebugOverlay {
 
         sy += 8.0;
         // Toggle buttons
-        let toggles: [(&str, &mut bool); 3] = [
+        let toggles: [(&str, &mut bool); 4] = [
             ("Show Hitboxes", &mut self.show_hitboxes),
             ("Show IntGrid", &mut self.show_intgrid),
             ("Show Verlet", &mut self.show_verlet),
+            ("Planar Reflections", &mut self.enable_reflections),
         ];
         for (label, flag) in toggles {
             let bx = px + 14.0;

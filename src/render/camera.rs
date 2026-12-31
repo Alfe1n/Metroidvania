@@ -92,8 +92,11 @@ impl GameCamera {
         vec2(ox * mag, oy * mag) + directional
     }
 
-    /// Returns `(viewport_px, Camera2D)` configured for 16:9 1280x720 letterbox with Y-down world space.
-    pub fn to_macroquad_camera(&self) -> (Camera2D, (i32, i32, i32, i32)) {
+    /// Returns `(rt_cam, screen_cam, screen_viewport, cam_rect)` sharing the exact same shaken target.
+    pub fn frame_cameras(
+        &self,
+        rt: RenderTarget,
+    ) -> (Camera2D, Camera2D, (i32, i32, i32, i32), [f32; 4]) {
         let sw = screen_width().max(1.0);
         let sh = screen_height().max(1.0);
         let target_aspect = LOGICAL_W / LOGICAL_H;
@@ -109,15 +112,29 @@ impl GameCamera {
         let viewport = (vx, vy, vw.round() as i32, vh.round() as i32);
 
         let target = self.pos + self.shake_offset();
-        let cam = Camera2D {
+        let cam_rect = [
+            target.x - LOGICAL_W * 0.5,
+            target.y - LOGICAL_H * 0.5,
+            LOGICAL_W,
+            LOGICAL_H,
+        ];
+
+        let rt_cam = Camera2D {
             target,
-            // Macroquad default screen-space uses positive Y zoom with Y increasing downward.
+            zoom: vec2(2.0 / LOGICAL_W, 2.0 / LOGICAL_H),
+            offset: vec2(0.0, 0.0),
+            rotation: 0.0,
+            render_target: Some(rt),
+            viewport: None,
+        };
+        let screen_cam = Camera2D {
+            target,
             zoom: vec2(2.0 / LOGICAL_W, 2.0 / LOGICAL_H),
             offset: vec2(0.0, 0.0),
             rotation: 0.0,
             render_target: None,
             viewport: Some(viewport),
         };
-        (cam, viewport)
+        (rt_cam, screen_cam, viewport, cam_rect)
     }
 }

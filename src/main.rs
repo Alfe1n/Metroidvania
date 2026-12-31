@@ -66,9 +66,11 @@ async fn main() {
     let textures = GameTextures::generate();
     let level = LoadedLevel::load_gym();
     let grid = level.grid;
+    let scene_rt = render_target(1280, 720);
+    scene_rt.texture.set_filter(FilterMode::Linear);
     let instanced = InstancedEnvironment::new(&grid);
     let pbr_arena = PbrArenaRenderer::new(&grid);
-    let water = WaterRenderer::new(&grid);
+    let water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
     let world_w = grid.world_width();
     let world_h = grid.world_height();
     let safe_points = level.safe_points;
@@ -335,13 +337,16 @@ async fn main() {
         camera.update_shake(frame_dt);
 
         // --- RENDER ---
+        let (rt_cam, screen_cam, viewport, cam_rect) = camera.frame_cameras(scene_rt.clone());
+        let rt_pass = Some(scene_rt.render_pass.raw_miniquad_id());
+        let rt_mvp = rt_cam.matrix();
+        let rt_vp = (0, 0, 1280, 720);
+
+        // Pass 1: Render full world (except planar water) into offscreen 1280x720 RenderTarget
+        set_camera(&rt_cam);
         clear_background(Color::new(0.015, 0.025, 0.030, 1.0));
 
-        let (cam, viewport) = camera.to_macroquad_camera();
-        let mvp = cam.matrix();
-        set_camera(&cam);
-
-        // Pack 5 dynamic PBR lights: Hero (slot 0) + 4 Silken Bell-Lanterns (slots 1..4)
+        // Pack 5 dynamic PBR lights: Hero (slot 0) + 4 nearest Silken Bell-Lanterns (slots 1..4)
         let mut light_pos = [[0.0f32; 4]; 5];
         let mut light_col = [[0.0f32; 4]; 5];
         let hero_boost = if player.bind_flash_timer > 0.0 {
@@ -373,10 +378,11 @@ async fn main() {
         }
 
         draw_parallax_backdrop(&camera, world_w, world_h, time_sec, &textures);
-        instanced.draw_spores(mvp, viewport, time_sec, world_w, world_h);
+        instanced.draw_spores(rt_pass, rt_mvp, rt_vp, time_sec, world_w, world_h);
         pbr_arena.draw(
-            mvp,
-            viewport,
+            rt_pass,
+            rt_mvp,
+            rt_vp,
             time_sec,
             debug.pbr_debug_mode,
             &light_pos,
@@ -396,18 +402,10 @@ async fn main() {
         }
 
         particles.draw_particles();
-        water.draw(
-            mvp,
-            viewport,
-            time_sec,
-            player.aabb.center_x(),
-            player.aabb.center_y(),
-            player.in_water,
-            player.vx,
-        );
         instanced.draw_foliage(
-            mvp,
-            viewport,
+            rt_pass,
+            rt_mvp,
+            rt_vp,
             time_sec,
             player.aabb.center_x(),
             player.aabb.bottom(),
@@ -419,8 +417,36 @@ async fn main() {
         if debug.show_hitboxes {
             draw_debug_hitboxes(&player);
         }
+        unsafe {
+            get_internal_gl().flush();
+        }
 
-        // --- SCREEN-SPACE POST, HUD, TITLE CARD & DEBUG ---
+        // Pass 2: Blit offscreen scene into letterboxed viewport + draw Planar-Reflected Water over it
+        set_default_camera();
+        clear_background(Color::new(0.015, 0.025, 0.030, 1.0));
+        draw_texture_ex(
+            &scene_rt.texture,
+            viewport.0 as f32,
+            viewport.1 as f32,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(viewport.2 as f32, viewport.3 as f32)),
+                ..Default::default()
+            },
+        );
+        water.draw(
+            screen_cam.matrix(),
+            viewport,
+            cam_rect,
+            time_sec,
+            if debug.enable_reflections { 1.0 } else { 0.0 },
+            player.aabb.center_x(),
+            player.aabb.center_y(),
+            player.in_water,
+            player.vx,
+        );
+
+        // Pass 3: Screen-space Post, HUD, Minimap, Title Card & Debug Overlay
         set_default_camera();
         draw_texture_ex(
             &textures.vignette,
