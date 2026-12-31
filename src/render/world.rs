@@ -118,11 +118,11 @@ pub fn draw_parallax_backdrop(
         }
     }
 
-    // Volumetric diagonal god-rays spanning the entire cavern
+    // Subtle far-cavern skylight rays behind distant gothic arches (foreground shafts are raymarched on GPU)
     let ray_positions = [340.0, 920.0, 1520.0, 2180.0, 2860.0, 3540.0, 4080.0];
     for (idx, &base_x) in ray_positions.iter().enumerate() {
         let rx = base_x + camera.pos.x * 0.05;
-        let pulse = 0.058 + 0.024 * (time_sec * 0.75 + idx as f32 * 1.9).sin();
+        let pulse = 0.026 + 0.012 * (time_sec * 0.75 + idx as f32 * 1.9).sin();
         let top_w = 95.0;
         let bot_w = 240.0;
         let skew = 190.0;

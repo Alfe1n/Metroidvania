@@ -11,6 +11,8 @@ pub struct DebugOverlay {
     pub enable_reflections: bool,
     pub enable_bloom: bool,
     pub bloom_intensity: f32,
+    pub enable_volumetric: bool,
+    pub volumetric_intensity: f32,
     pub pbr_debug_mode: u8, // 0 Final PBR, 1 Albedo, 2 Normal Map, 3 ORM
     active_slider: Option<usize>,
 }
@@ -25,6 +27,8 @@ impl Default for DebugOverlay {
             enable_reflections: true,
             enable_bloom: true,
             bloom_intensity: 0.95,
+            enable_volumetric: true,
+            volumetric_intensity: 1.0,
             pbr_debug_mode: 0,
             active_slider: None,
         }
@@ -80,7 +84,7 @@ impl DebugOverlay {
         let px = 16.0;
         let py = 96.0;
         let pw = 340.0;
-        let ph = 562.0;
+        let ph = 508.0;
 
         draw_rectangle(px, py, pw, ph, Color::new(0.05, 0.06, 0.10, 0.92));
         draw_rectangle_lines(px, py, pw, ph, 1.5, Color::new(0.82, 0.25, 0.36, 0.85));
@@ -120,7 +124,7 @@ impl DebugOverlay {
             self.active_slider = None;
         }
 
-        let mut sy = py + 126.0;
+        let mut sy = py + 124.0;
         let mut draw_slider = |idx: usize, label: &str, val: &mut f32, min: f32, max: f32| {
             let track_x = px + 14.0;
             let track_y = sy + 9.0;
@@ -150,7 +154,7 @@ impl DebugOverlay {
                 Color::new(0.88, 0.24, 0.38, 1.0),
             );
             draw_circle(track_x + track_w * norm, track_y + track_h * 0.5, 5.5, WHITE);
-            sy += 31.0;
+            sy += 29.0;
         };
 
         draw_slider(0, "Gravity Fall", &mut tuning.gravity_fall, 1200.0, 4200.0);
@@ -162,21 +166,29 @@ impl DebugOverlay {
         let mut bloom_pct = self.bloom_intensity * 100.0;
         draw_slider(6, "Bloom %", &mut bloom_pct, 0.0, 200.0);
         self.bloom_intensity = bloom_pct * 0.01;
+        let mut vol_pct = self.volumetric_intensity * 100.0;
+        draw_slider(7, "Volumetric %", &mut vol_pct, 0.0, 200.0);
+        self.volumetric_intensity = vol_pct * 0.01;
 
-        sy += 6.0;
-        // Toggle buttons
-        let toggles: [(&str, &mut bool); 5] = [
-            ("Show Hitboxes", &mut self.show_hitboxes),
-            ("Show IntGrid", &mut self.show_intgrid),
-            ("Show Verlet", &mut self.show_verlet),
-            ("Planar Reflections", &mut self.enable_reflections),
-            ("Emissive Bloom", &mut self.enable_bloom),
+        sy += 4.0;
+        // 2-column x 3-row toggle grid
+        let toggles: [(&str, &mut bool); 6] = [
+            ("Hitboxes", &mut self.show_hitboxes),
+            ("IntGrid", &mut self.show_intgrid),
+            ("Verlet", &mut self.show_verlet),
+            ("Reflect", &mut self.enable_reflections),
+            ("Bloom", &mut self.enable_bloom),
+            ("Volumetric", &mut self.enable_volumetric),
         ];
-        for (label, flag) in toggles {
-            let bx = px + 14.0;
-            let bw = pw - 28.0;
-            let bh = 23.0;
-            let hover = mx >= bx && mx <= bx + bw && my >= sy && my <= sy + bh;
+        let col_gap = 6.0;
+        let cw = (pw - 28.0 - col_gap) * 0.5;
+        let bh_tog = 22.0;
+        for (i, (label, flag)) in toggles.into_iter().enumerate() {
+            let col = (i % 2) as f32;
+            let row = (i / 2) as f32;
+            let tx = px + 14.0 + col * (cw + col_gap);
+            let ty = sy + row * 26.0;
+            let hover = mx >= tx && mx <= tx + cw && my >= ty && my <= ty + bh_tog;
             if pressed && hover {
                 *flag = !*flag;
             }
@@ -187,12 +199,12 @@ impl DebugOverlay {
             } else {
                 Color::new(0.13, 0.15, 0.22, 0.9)
             };
-            draw_rectangle(bx, sy, bw, bh, bg);
-            draw_rectangle_lines(bx, sy, bw, bh, 1.0, Color::new(0.45, 0.48, 0.60, 0.8));
+            draw_rectangle(tx, ty, cw, bh_tog, bg);
+            draw_rectangle_lines(tx, ty, cw, bh_tog, 1.0, Color::new(0.45, 0.48, 0.60, 0.8));
             let mark = if *flag { "[ON] " } else { "[OFF]" };
-            draw_text(&format!("{mark}  {label}"), bx + 10.0, sy + 16.0, 14.0, WHITE);
-            sy += 28.0;
+            draw_text(&format!("{mark} {label}"), tx + 8.0, ty + 15.0, 13.0, WHITE);
         }
+        sy += 3.0 * 26.0 + 2.0;
 
         // PBR Channel Inspector cycle button
         let bx = px + 14.0;
@@ -218,7 +230,7 @@ impl DebugOverlay {
         draw_rectangle(bx, sy, bw, bh, pbr_bg);
         draw_rectangle_lines(bx, sy, bw, bh, 1.0, Color::new(0.45, 0.62, 0.85, 0.85));
         draw_text(pbr_label, bx + 10.0, sy + 17.0, 14.0, WHITE);
-        sy += 30.0;
+        sy += 29.0;
 
         // Reset defaults button
         let hover = mx >= bx && mx <= bx + bw && my >= sy && my <= sy + bh;

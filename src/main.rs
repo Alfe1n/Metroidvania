@@ -27,6 +27,7 @@ use render::instancing::InstancedEnvironment;
 use render::pbr::PbrArenaRenderer;
 use render::player::{draw_player, PlayerVisualSnapshot};
 use render::textures::GameTextures;
+use render::volumetric::VolumetricRenderer;
 use render::water::WaterRenderer;
 use render::world::{
     draw_arena_overlays, draw_detailed_enemies, draw_foreground_depth, draw_parallax_backdrop,
@@ -72,6 +73,7 @@ async fn main() {
     let instanced = InstancedEnvironment::new(&grid);
     let pbr_arena = PbrArenaRenderer::new(&grid);
     let water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
+    let volumetric = VolumetricRenderer::new(&grid);
     let bloom = BloomRenderer::new(scene_rt.texture.raw_miniquad_id());
     let world_w = grid.world_width();
     let world_h = grid.world_height();
@@ -447,6 +449,16 @@ async fn main() {
             player.in_water,
             player.vx,
         );
+        if debug.enable_volumetric {
+            volumetric.apply(
+                viewport,
+                cam_rect,
+                time_sec,
+                debug.volumetric_intensity,
+                &light_pos,
+                &light_col,
+            );
+        }
         if debug.enable_bloom {
             bloom.apply(viewport, debug.bloom_intensity);
         }
