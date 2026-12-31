@@ -1,0 +1,422 @@
+mod audio;
+mod core;
+mod debug;
+mod enemy;
+mod level;
+mod physics;
+mod player;
+mod render;
+mod ui;
+mod vfx;
+
+use macroquad::prelude::*;
+
+use audio::AudioBank;
+use core::input::InputState;
+use core::timestep::{SimClock, FIXED_DT};
+use core::tuning::TuningParams;
+use debug::overlay::DebugOverlay;
+use enemy::EnemyKind;
+use level::ldtk::LoadedLevel;
+use player::combat::slash_hitbox;
+use player::fsm::{ActionState, LocomotionState, SlashDir};
+use player::{Player, PlayerEvent};
+use render::camera::GameCamera;
+use render::instancing::InstancedEnvironment;
+use render::pbr::PbrArenaRenderer;
+use render::player::{draw_player, PlayerVisualSnapshot};
+use render::textures::GameTextures;
+use render::world::{
+    draw_arena_overlays, draw_detailed_enemies, draw_foreground_depth, draw_parallax_backdrop,
+};
+use ui::hud::{draw_silksong_hud, TitleCard};
+use vfx::particles::ParticleSystem;
+use vfx::slash::draw_slash_arc;
+use vfx::verlet::VerletCape;
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Silk-WASM — Mossgrotto Arena".to_owned(),
+        window_width: 1280,
+        window_height: 720,
+        window_resizable: true,
+        high_dpi: false,
+        ..Default::default()
+    }
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let mut tuning = TuningParams::default();
+    let textures = GameTextures::generate();
+    let level = LoadedLevel::load_gym();
+    let grid = level.grid;
+    let instanced = InstancedEnvironment::new(&grid);
+    let pbr_arena = PbrArenaRenderer::new(&grid);
+    let world_w = grid.world_width();
+    let world_h = grid.world_height();
+    let safe_points = level.safe_points;
+    let mut enemies = level.enemies;
+
+    let mut player = Player::new(level.player_spawn.0, level.player_spawn.1, &tuning);
+    let mut camera = GameCamera::new(player.aabb.center_x(), player.aabb.center_y());
+    camera.snap_to(player.aabb.center_x(), player.aabb.center_y(), world_w, world_h);
+
+    let mut cape = VerletCape::new(
+        vec2(player.aabb.center_x(), player.aabb.y + 15.0),
+        8,
+        5.8,
+    );
+    let mut particles = ParticleSystem::new();
+    let mut clock = SimClock::new();
+    let mut input = InputState::new();
+    let mut debug = DebugOverlay::default();
+    let mut audio = AudioBank::new();
+    let mut title_card = TitleCard::new("THE  SILKEN  SANCTUM", "MOSSGROTTO  ARENA");
+    title_card.trigger();
+
+    let mut events = Vec::with_capacity(16);
+    let mut dash_ghost_timer = 0.0f32;
+    let mut time_sec = 0.0f32;
+
+    loop {
+        let frame_dt = get_frame_time();
+        time_sec += frame_dt;
+
+        // Capture input ONCE per render frame
+        input.poll_frame(&tuning);
+
+        if audio.needs_unlock() && input.any_input_this_frame {
+            audio.unlock_and_load().await;
+        }
+
+        if input.debug_toggle_pressed {
+            debug.toggle();
+        }
+
+        if input.reset_pressed {
+            player.reset_to(level.player_spawn.0, level.player_spawn.1);
+            for e in &mut enemies {
+                e.reset();
+            }
+            cape.reset(
+                vec2(player.aabb.center_x(), player.aabb.y + 15.0),
+                player.facing,
+            );
+            camera.snap_to(player.aabb.center_x(), player.aabb.center_y(), world_w, world_h);
+            clock.reset();
+            input.clear_buffers();
+            title_card.trigger();
+        }
+
+        // Fixed 120Hz simulation loop
+        clock.push_frame_dt(frame_dt);
+        while clock.pop_step() {
+            if clock.consume_hitstop_tick() {
+                continue;
+            }
+
+            events.clear();
+            let hitstop = player.step_sim(
+                FIXED_DT,
+                &mut input,
+                &grid,
+                &mut enemies,
+                &safe_points,
+                &tuning,
+                &mut events,
+            );
+
+            for e in &mut enemies {
+                e.update_sim(FIXED_DT, &grid);
+            }
+
+            // Process gameplay events into audio, VFX, camera shake, and cape impulses
+            for ev in events.drain(..) {
+                match ev {
+                    PlayerEvent::Jumped => {
+                        audio.play_jump();
+                        particles.spawn_dust(player.aabb.center_x(), player.aabb.bottom(), 6, 95.0);
+                        cape.impulse(vec2(0.0, 260.0));
+                    }
+                    PlayerEvent::WallJumped { wall_dir } => {
+                        audio.play_jump();
+                        let wx = if wall_dir > 0 {
+                            player.aabb.right()
+                        } else {
+                            player.aabb.left()
+                        };
+                        particles.spawn_dust(wx, player.aabb.center_y(), 6, 80.0);
+                        cape.impulse(vec2(-(wall_dir as f32) * 280.0, 200.0));
+                    }
+                    PlayerEvent::Landed { impact_vy } => {
+                        audio.play_land();
+                        let count = if impact_vy > 480.0 { 9 } else { 5 };
+                        particles.spawn_dust(
+                            player.aabb.center_x(),
+                            player.aabb.bottom(),
+                            count,
+                            130.0,
+                        );
+                        cape.impulse(vec2(0.0, impact_vy * 0.45));
+                    }
+                    PlayerEvent::Dashed { dir } => {
+                        audio.play_dash();
+                        camera.add_shake(0.22, vec2(dir as f32, 0.0));
+                        particles.spawn_dust(player.aabb.center_x(), player.aabb.center_y(), 7, 90.0);
+                        particles.spawn_dash_ghost(
+                            player.aabb.x,
+                            player.aabb.y,
+                            player.aabb.w,
+                            player.aabb.h,
+                        );
+                        cape.impulse(vec2(-(dir as f32) * 620.0, -40.0));
+                        dash_ghost_timer = 0.032;
+                    }
+                    PlayerEvent::WallSlideTick { wall_dir } => {
+                        let wx = if wall_dir > 0 {
+                            player.aabb.right()
+                        } else {
+                            player.aabb.left()
+                        };
+                        particles.spawn_dust(wx, player.aabb.bottom() - 4.0, 1, 30.0);
+                    }
+                    PlayerEvent::Slashed { .. } => {
+                        audio.play_slash();
+                    }
+                    PlayerEvent::HitEnemy { x, y, dir, killed } => {
+                        audio.play_hit();
+                        let shake_vec = match dir {
+                            SlashDir::Left => vec2(-1.0, 0.0),
+                            SlashDir::Right => vec2(1.0, 0.0),
+                            SlashDir::Up => vec2(0.0, -1.0),
+                            SlashDir::Down => vec2(0.0, 1.0),
+                        };
+                        camera.add_shake(if killed { 0.65 } else { 0.42 }, shake_vec);
+                        particles.spawn_hit_sparks(
+                            x,
+                            y,
+                            if killed { 16 } else { 10 },
+                            Color::new(1.0, 0.92, 0.80, 1.0),
+                        );
+                        particles.spawn_ring(x, y, 8.0, Color::new(1.0, 0.42, 0.52, 0.9));
+                    }
+                    PlayerEvent::Pogoed { x, y, is_spike } => {
+                        audio.play_pogo();
+                        camera.add_shake(0.38, vec2(0.0, 1.0));
+                        let tint = if is_spike {
+                            Color::new(0.95, 0.96, 1.0, 1.0)
+                        } else {
+                            Color::new(1.0, 0.78, 0.45, 1.0)
+                        };
+                        particles.spawn_hit_sparks(x, y, 12, tint);
+                        particles.spawn_ring(x, y, 10.0, tint);
+                        cape.impulse(vec2(0.0, 380.0));
+                    }
+                    PlayerEvent::Hurt { x, y } => {
+                        audio.play_hurt();
+                        camera.add_shake(0.75, vec2(0.0, -1.0));
+                        particles.spawn_hit_sparks(x, y, 14, Color::new(1.0, 0.25, 0.35, 1.0));
+                        cape.reset(
+                            vec2(player.aabb.center_x(), player.aabb.y + 15.0),
+                            player.facing,
+                        );
+                    }
+                    PlayerEvent::BoundHeal { x, y } => {
+                        audio.play_bind();
+                        camera.add_shake(0.18, vec2(0.0, -1.0));
+                        particles.spawn_hit_sparks(x, y, 16, Color::new(1.0, 0.98, 0.90, 1.0));
+                        particles.spawn_ring(x, y, 14.0, Color::new(1.0, 0.96, 0.88, 0.95));
+                    }
+                    PlayerEvent::FullDeathRespawn => {
+                        for e in &mut enemies {
+                            e.reset();
+                        }
+                        cape.reset(
+                            vec2(player.aabb.center_x(), player.aabb.y + 15.0),
+                            player.facing,
+                        );
+                        camera.snap_to(
+                            player.aabb.center_x(),
+                            player.aabb.center_y(),
+                            world_w,
+                            world_h,
+                        );
+                        title_card.trigger();
+                    }
+                }
+            }
+
+            if hitstop {
+                clock.trigger_hitstop(tuning.hitstop_ms);
+            }
+
+            if matches!(player.locomotion, LocomotionState::Dash { .. }) {
+                dash_ghost_timer -= FIXED_DT;
+                if dash_ghost_timer <= 0.0 {
+                    dash_ghost_timer = 0.032;
+                    particles.spawn_dash_ghost(
+                        player.aabb.x,
+                        player.aabb.y,
+                        player.aabb.w,
+                        player.aabb.h,
+                    );
+                }
+            }
+
+            input.decay_buffers();
+        }
+
+        // Visual & VFX updates ALWAYS run (even during hitstop)
+        player.update_visuals(frame_dt, &tuning);
+        title_card.update(frame_dt);
+        for e in &mut enemies {
+            e.update_vfx_timers(frame_dt);
+        }
+        let cape_anchor = vec2(
+            player.aabb.center_x() - player.facing as f32 * 4.0,
+            player.aabb.y + 15.0,
+        );
+        if !clock.in_hitstop() {
+            cape.update(
+                frame_dt,
+                cape_anchor,
+                vec2(player.vx, player.vy),
+                player.facing,
+            );
+        }
+        particles.update(frame_dt);
+        camera.update_follow(
+            frame_dt,
+            player.aabb.center_x(),
+            player.aabb.center_y(),
+            player.facing,
+            world_w,
+            world_h,
+        );
+        camera.update_shake(frame_dt);
+
+        // --- RENDER ---
+        clear_background(Color::new(0.015, 0.025, 0.030, 1.0));
+
+        let (cam, viewport) = camera.to_macroquad_camera();
+        let mvp = cam.matrix();
+        set_camera(&cam);
+
+        // Pack 5 dynamic PBR lights: Hero (slot 0) + 4 Silken Bell-Lanterns (slots 1..4)
+        let mut light_pos = [[0.0f32; 4]; 5];
+        let mut light_col = [[0.0f32; 4]; 5];
+        let hero_boost = if player.bind_flash_timer > 0.0 {
+            2.4
+        } else if matches!(player.action, ActionState::SlashActive { .. }) {
+            1.7
+        } else {
+            1.0
+        };
+        light_pos[0] = [player.aabb.center_x(), player.aabb.center_y() - 12.0, 82.0, 290.0];
+        light_col[0] = [1.0, 0.88, 0.78, 2.3 * hero_boost];
+
+        let mut orb_slot = 1usize;
+        for e in &enemies {
+            if e.kind == EnemyKind::PogoOrb && orb_slot < 5 {
+                let pulse = 1.0 + e.pulse_timer * 2.8 + (time_sec * 3.1 + e.bob_phase).sin() * 0.08;
+                light_pos[orb_slot] = [e.aabb.center_x(), e.aabb.center_y(), 74.0, 320.0];
+                light_col[orb_slot] = [1.0, 0.68, 0.34, 3.6 * pulse];
+                orb_slot += 1;
+            }
+        }
+
+        draw_parallax_backdrop(&camera, world_w, world_h, time_sec, &textures);
+        instanced.draw_spores(mvp, viewport, time_sec, world_w, world_h);
+        pbr_arena.draw(
+            mvp,
+            viewport,
+            time_sec,
+            debug.pbr_debug_mode,
+            &light_pos,
+            &light_col,
+        );
+        draw_arena_overlays(&grid, time_sec, &textures, debug.show_intgrid);
+        draw_detailed_enemies(&enemies, time_sec, &textures, debug.show_hitboxes);
+
+        particles.draw_ghosts();
+        cape.draw(debug.show_verlet);
+
+        let snap = PlayerVisualSnapshot::from_player(&player);
+        draw_player(&snap, &textures);
+
+        if let Some(progress) = player.slash_arc_progress() {
+            draw_slash_arc(&player.aabb, player.last_slash_dir, progress);
+        }
+
+        particles.draw_particles();
+        instanced.draw_foliage(
+            mvp,
+            viewport,
+            time_sec,
+            player.aabb.center_x(),
+            player.aabb.bottom(),
+            player.vx,
+            matches!(player.locomotion, LocomotionState::Dash { .. }),
+        );
+        draw_foreground_depth(&camera, world_w, world_h, time_sec);
+
+        if debug.show_hitboxes {
+            draw_debug_hitboxes(&player);
+        }
+
+        // --- SCREEN-SPACE POST, HUD, TITLE CARD & DEBUG ---
+        set_default_camera();
+        draw_texture_ex(
+            &textures.vignette,
+            0.0,
+            0.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(screen_width(), screen_height())),
+                ..Default::default()
+            },
+        );
+
+        if player.respawn_fade_timer > 0.0 {
+            let a = (player.respawn_fade_timer / 0.55).clamp(0.0, 1.0);
+            draw_rectangle(
+                0.0,
+                0.0,
+                screen_width(),
+                screen_height(),
+                Color::new(0.02, 0.03, 0.04, a),
+            );
+        }
+
+        draw_silksong_hud(&player, time_sec, &textures);
+        title_card.draw();
+        debug.draw_and_update(
+            &mut tuning,
+            &player,
+            get_fps(),
+            clock.hitstop_ticks,
+            audio.is_unlocked(),
+            input.gamepad_connected,
+            (instanced.foliage_count, instanced.spore_count, pbr_arena.tile_count),
+        );
+
+        next_frame().await;
+    }
+}
+
+fn draw_debug_hitboxes(player: &Player) {
+    draw_rectangle_lines(
+        player.aabb.x,
+        player.aabb.y,
+        player.aabb.w,
+        player.aabb.h,
+        1.8,
+        SKYBLUE,
+    );
+    if let ActionState::SlashActive { dir, .. } = &player.action {
+        let hb = slash_hitbox(&player.aabb, *dir);
+        draw_rectangle(hb.x, hb.y, hb.w, hb.h, Color::new(1.0, 0.2, 0.3, 0.25));
+        draw_rectangle_lines(hb.x, hb.y, hb.w, hb.h, 1.8, RED);
+    }
+}

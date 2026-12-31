@@ -1,0 +1,333 @@
+use crate::core::input::InputState;
+use crate::core::tuning::TuningParams;
+use crate::physics::collision::TileGrid;
+
+use super::fsm::{ActionState, LocomotionState};
+use super::{Player, PlayerEvent};
+
+fn move_towards(current: f32, target: f32, max_delta: f32) -> f32 {
+    if (target - current).abs() <= max_delta {
+        target
+    } else {
+        current + (target - current).signum() * max_delta
+    }
+}
+
+pub fn update_locomotion(
+    player: &mut Player,
+    dt: f32,
+    input: &mut InputState,
+    grid: &TileGrid,
+    tuning: &TuningParams,
+    events: &mut Vec<PlayerEvent>,
+) {
+    let was_grounded = player.locomotion == LocomotionState::Grounded;
+    let prev_vy = player.vy;
+
+    // Handle HurtStun first (no input cancels during brief stun)
+    if let LocomotionState::HurtStun { timer } = player.locomotion {
+        let next = timer - dt;
+        player.vy = (player.vy + tuning.gravity_fall * dt).min(tuning.max_fall_speed);
+        let res = grid.move_and_collide(
+            &mut player.aabb,
+            player.vx * dt,
+            player.vy * dt,
+            tuning.corner_correction_px,
+            false,
+        );
+        if res.hit_floor {
+            player.vy = 0.0;
+        }
+        if next <= 0.0 {
+            player.locomotion = if grid.is_grounded(&player.aabb) {
+                LocomotionState::Grounded
+            } else {
+                LocomotionState::Airborne
+            };
+        } else {
+            player.locomotion = LocomotionState::HurtStun { timer: next };
+        }
+        return;
+    }
+
+    // Dash trigger (supports Dash-Cancel from SlashRecovery or post-hit SlashActive!)
+    let can_dash_now = !matches!(player.locomotion, LocomotionState::Dash { .. })
+        && player.dash_cooldown <= 0.0
+        && player.action.can_dash_cancel()
+        && (player.locomotion == LocomotionState::Grounded
+            || matches!(player.locomotion, LocomotionState::WallSlide { .. })
+            || player.air_dash_available);
+
+    if can_dash_now && input.consume_dash() {
+        let dash_dir = if let LocomotionState::WallSlide { wall_dir } = player.locomotion {
+            -wall_dir
+        } else if input.move_x != 0 {
+            input.move_x
+        } else {
+            player.facing
+        };
+
+        if player.locomotion == LocomotionState::Airborne {
+            player.air_dash_available = false;
+        }
+
+        // Cancel slash cleanly
+        player.action = ActionState::Ready;
+        player.facing = dash_dir;
+        player.vx = dash_dir as f32 * tuning.dash_speed;
+        player.vy = 0.0;
+        player.locomotion = LocomotionState::Dash {
+            dir: dash_dir,
+            timer: tuning.dash_duration_ms / 1000.0,
+        };
+        player.dash_cooldown = tuning.dash_cooldown_ms / 1000.0;
+        player.scale_x = 1.38;
+        player.scale_y = 0.72;
+        events.push(PlayerEvent::Dashed { dir: dash_dir });
+        return;
+    }
+
+    // Active Dash state
+    if let LocomotionState::Dash { dir, timer } = player.locomotion {
+        let next = timer - dt;
+        player.vx = dir as f32 * tuning.dash_speed;
+        player.vy = 0.0;
+        let res = grid.move_and_collide(
+            &mut player.aabb,
+            player.vx * dt,
+            0.0,
+            tuning.corner_correction_px,
+            false,
+        );
+        if next <= 0.0 || res.collided_x {
+            player.vx = dir as f32 * tuning.run_max_speed * 0.85;
+            if grid.is_grounded(&player.aabb) {
+                player.locomotion = LocomotionState::Grounded;
+                player.air_dash_available = true;
+            } else {
+                player.locomotion = LocomotionState::Airborne;
+            }
+        } else {
+            player.locomotion = LocomotionState::Dash { dir, timer: next };
+        }
+        return;
+    }
+
+    // Facing update (locked during SlashStartup / SlashActive)
+    if !player.action.is_facing_locked()
+        && player.wall_jump_lock_timer <= 0.0
+        && input.move_x != 0
+    {
+        player.facing = input.move_x;
+    }
+
+    // Horizontal acceleration / deceleration
+    let grounded = grid.is_grounded(&player.aabb);
+    if grounded {
+        player.coyote_timer = tuning.coyote_ms / 1000.0;
+        player.wall_coyote_timer = 0.0;
+        player.wall_coyote_dir = 0;
+        player.wall_stick_timer = 0.0;
+        player.wall_stick_dir = 0;
+        player.air_dash_available = true;
+    }
+
+    // Track forgiving wall coyote while airborne (skip during wall-jump lockout)
+    if !grounded && player.wall_jump_lock_timer <= 0.0 {
+        if grid.is_near_wall(&player.aabb, -1, 7.0) {
+            player.wall_coyote_timer = tuning.wall_coyote_ms / 1000.0;
+            player.wall_coyote_dir = -1;
+        } else if grid.is_near_wall(&player.aabb, 1, 7.0) {
+            player.wall_coyote_timer = tuning.wall_coyote_ms / 1000.0;
+            player.wall_coyote_dir = 1;
+        }
+    }
+
+    if player.wall_jump_lock_timer <= 0.0 {
+        let sticking = !grounded
+            && player.wall_stick_timer > 0.0
+            && player.wall_stick_dir != 0
+            && grid.is_touching_wall(&player.aabb, player.wall_stick_dir);
+
+        if sticking && input.move_x == player.wall_stick_dir {
+            player.wall_stick_timer = tuning.wall_stick_ms / 1000.0;
+            player.vx = 0.0;
+        } else if sticking && input.move_x != player.wall_stick_dir {
+            // Brief stickiness prevents peeling off 1-2 frames before pressing Jump
+            player.vx = 0.0;
+        } else {
+            let target_vx = input.move_x as f32 * tuning.run_max_speed;
+            let (accel, decel) = if grounded {
+                (tuning.ground_accel, tuning.ground_decel)
+            } else {
+                (tuning.air_accel, tuning.air_decel)
+            };
+            let rate = if input.move_x != 0
+                && (target_vx.signum() == player.vx.signum() || player.vx.abs() < 10.0)
+            {
+                accel
+            } else if input.move_x != 0 {
+                accel * 1.45 // snappy turn-around
+            } else {
+                decel
+            };
+            player.vx = move_towards(player.vx, target_vx, rate * dt);
+        }
+    }
+
+    // Drop through one-way platform: Down + Jump on ground
+    if grounded && input.down_held && input.jump_buffer_ticks > 0 {
+        let foot_probe = crate::physics::aabb::Aabb::new(
+            player.aabb.x + 2.0,
+            player.aabb.bottom(),
+            (player.aabb.w - 4.0).max(1.0),
+            3.0,
+        );
+        if !grid.overlaps_solid(&foot_probe) {
+            input.consume_jump();
+            player.drop_through_timer = 0.22;
+            player.aabb.y += 4.0;
+            player.vy = 110.0;
+            player.coyote_timer = 0.0;
+            player.locomotion = LocomotionState::Airborne;
+        }
+    }
+
+    // Jump check (grounded, coyote time, or wall-jump with wall coyote)
+    if input.jump_buffer_ticks > 0 {
+        if grounded || player.coyote_timer > 0.0 {
+            input.consume_jump();
+            player.vy = tuning.jump_velocity;
+            player.coyote_timer = 0.0;
+            player.locomotion = LocomotionState::Airborne;
+            player.scale_x = 0.78;
+            player.scale_y = 1.28;
+            events.push(PlayerEvent::Jumped);
+        } else {
+            let wall_dir = if let LocomotionState::WallSlide { wall_dir } = player.locomotion {
+                Some(wall_dir)
+            } else if grid.is_near_wall(&player.aabb, -1, 7.0) {
+                Some(-1)
+            } else if grid.is_near_wall(&player.aabb, 1, 7.0) {
+                Some(1)
+            } else if player.wall_coyote_timer > 0.0 && player.wall_coyote_dir != 0 {
+                Some(player.wall_coyote_dir)
+            } else {
+                None
+            };
+
+            if let Some(wd) = wall_dir {
+                input.consume_jump();
+                let away = -wd;
+                player.vx = away as f32 * tuning.wall_jump_vx;
+                player.vy = tuning.wall_jump_vy;
+                player.facing = away;
+                player.wall_jump_lock_timer = tuning.wall_jump_lock_ms / 1000.0;
+                player.wall_coyote_timer = 0.0;
+                player.wall_coyote_dir = 0;
+                player.wall_stick_timer = 0.0;
+                player.wall_stick_dir = 0;
+                player.air_dash_available = true;
+                player.locomotion = LocomotionState::Airborne;
+                player.scale_x = 0.76;
+                player.scale_y = 1.30;
+                events.push(PlayerEvent::WallJumped { wall_dir: wd });
+            }
+        }
+    }
+
+    // Variable jump height cut (protected during wall-jump lockout so rapid taps keep full climb)
+    if input.take_jump_released() && player.vy < 0.0 && player.wall_jump_lock_timer <= 0.0 {
+        player.vy *= tuning.jump_cut_mult;
+    }
+
+    // Gravity
+    let gravity = if player.vy < 0.0 {
+        tuning.gravity_rise
+    } else {
+        tuning.gravity_fall
+    };
+    player.vy = (player.vy + gravity * dt).min(tuning.max_fall_speed);
+
+    // Wall-slide check (airborne, falling or near apex, pressing toward wall or stuck)
+    let touch_left = grid.is_touching_wall(&player.aabb, -1);
+    let touch_right = grid.is_touching_wall(&player.aabb, 1);
+    let mut wall_slide_dir = if !grounded && player.vy >= -40.0 {
+        if touch_left
+            && (input.move_x < 0 || (player.wall_stick_timer > 0.0 && player.wall_stick_dir == -1))
+        {
+            Some(-1)
+        } else if touch_right
+            && (input.move_x > 0 || (player.wall_stick_timer > 0.0 && player.wall_stick_dir == 1))
+        {
+            Some(1)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(wd) = wall_slide_dir {
+        player.vy = player.vy.min(tuning.wall_slide_speed);
+        player.wall_stick_timer = tuning.wall_stick_ms / 1000.0;
+        player.wall_stick_dir = wd;
+        player.air_dash_available = true;
+        player.wall_dust_timer -= dt;
+        if player.wall_dust_timer <= 0.0 {
+            player.wall_dust_timer = 0.075;
+            events.push(PlayerEvent::WallSlideTick { wall_dir: wd });
+        }
+    }
+
+    // Axis-separated AABB collision sweep
+    let res = grid.move_and_collide(
+        &mut player.aabb,
+        player.vx * dt,
+        player.vy * dt,
+        tuning.corner_correction_px,
+        player.drop_through_timer > 0.0,
+    );
+
+    if res.collided_x {
+        player.vx = 0.0;
+    }
+    if res.hit_ceiling && player.vy < 0.0 {
+        player.vy = 0.0;
+    }
+    if res.hit_floor {
+        if !was_grounded && prev_vy > 140.0 {
+            player.scale_x = 1.24 + (prev_vy / 1600.0).clamp(0.0, 0.16);
+            player.scale_y = 0.78 - (prev_vy / 2600.0).clamp(0.0, 0.10);
+            events.push(PlayerEvent::Landed { impact_vy: prev_vy });
+        }
+        player.vy = 0.0;
+    }
+
+    // Update final locomotion state (immediate wall grip on contact!)
+    let now_grounded = grid.is_grounded(&player.aabb);
+    if now_grounded {
+        player.locomotion = LocomotionState::Grounded;
+        player.air_dash_available = true;
+    } else {
+        if res.collided_x
+            && res.hit_wall_dir != 0
+            && player.wall_jump_lock_timer <= 0.0
+            && player.vy >= -60.0
+        {
+            player.wall_stick_timer = tuning.wall_stick_ms / 1000.0;
+            player.wall_stick_dir = res.hit_wall_dir;
+            player.wall_coyote_timer = tuning.wall_coyote_ms / 1000.0;
+            player.wall_coyote_dir = res.hit_wall_dir;
+            player.vy = player.vy.min(tuning.wall_slide_speed);
+            player.air_dash_available = true;
+            wall_slide_dir = Some(res.hit_wall_dir);
+        }
+
+        if let Some(wd) = wall_slide_dir {
+            player.locomotion = LocomotionState::WallSlide { wall_dir: wd };
+        } else {
+            player.locomotion = LocomotionState::Airborne;
+        }
+    }
+}

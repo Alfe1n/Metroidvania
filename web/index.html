@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Silk-WASM — Vertical Slice 1</title>
+    <style>
+        html, body, canvas {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            position: absolute;
+            background: #0b0c10;
+            z-index: 0;
+            outline: none;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="glcanvas" tabindex="1" autofocus></canvas>
+    <script src="mq_js_bundle.js"></script>
+    <script>
+        (function () {
+            const GP_CONNECTED = 1 << 0;
+            const GP_LEFT      = 1 << 1;
+            const GP_RIGHT     = 1 << 2;
+            const GP_UP        = 1 << 3;
+            const GP_DOWN      = 1 << 4;
+            const GP_JUMP      = 1 << 5;
+            const GP_SLASH     = 1 << 6;
+            const GP_DASH      = 1 << 7;
+            const GP_RESET     = 1 << 8;
+            const GP_DEBUG     = 1 << 9;
+            const GP_BIND      = 1 << 10;
+
+            function isBtnPressed(btn) {
+                return !!(btn && (btn.pressed || btn.value > 0.35));
+            }
+
+            function pollGamepads() {
+                const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+                let mask = 0;
+                for (let i = 0; i < pads.length; i++) {
+                    const gp = pads[i];
+                    if (!gp || !gp.connected) continue;
+                    mask |= GP_CONNECTED;
+
+                    const b = gp.buttons || [];
+                    const ax = gp.axes || [];
+
+                    if (isBtnPressed(b[14]) || (ax.length > 0 && ax[0] < -0.35)) mask |= GP_LEFT;
+                    if (isBtnPressed(b[15]) || (ax.length > 0 && ax[0] >  0.35)) mask |= GP_RIGHT;
+                    if (isBtnPressed(b[12]) || (ax.length > 1 && ax[1] < -0.45)) mask |= GP_UP;
+                    if (isBtnPressed(b[13]) || (ax.length > 1 && ax[1] >  0.45)) mask |= GP_DOWN;
+
+                    if (isBtnPressed(b[0])) mask |= GP_JUMP;
+                    if (isBtnPressed(b[2])) mask |= GP_SLASH;
+                    if (isBtnPressed(b[7]) || isBtnPressed(b[5]) || isBtnPressed(b[1])) mask |= GP_DASH;
+                    if (isBtnPressed(b[8])) mask |= GP_RESET;
+                    if (isBtnPressed(b[9])) mask |= GP_DEBUG;
+                    if (isBtnPressed(b[3]) || isBtnPressed(b[4])) mask |= GP_BIND;
+                }
+                return mask >>> 0;
+            }
+
+            miniquad_add_plugin({
+                register_plugin: function (importObject) {
+                    importObject.env.silk_gamepad_state = pollGamepads;
+                },
+                version: 1,
+                name: "silk_gamepad"
+            });
+        })();
+
+        (function () {
+            const canvas = document.getElementById("glcanvas");
+            const preventKeys = new Set([
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "Space",
+                "F1"
+            ]);
+            window.addEventListener("keydown", function (e) {
+                if (preventKeys.has(e.code) || preventKeys.has(e.key)) {
+                    e.preventDefault();
+                }
+            }, { passive: false });
+            window.addEventListener("load", function () {
+                canvas.focus();
+            });
+            window.addEventListener("pointerdown", function () {
+                canvas.focus();
+            });
+        })();
+        load("silk_wasm.wasm");
+    </script>
+</body>
+</html>

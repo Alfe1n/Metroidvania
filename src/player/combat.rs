@@ -1,0 +1,508 @@
+use crate::core::input::InputState;
+use crate::core::tuning::TuningParams;
+use crate::enemy::Enemy;
+use crate::physics::aabb::Aabb;
+use crate::physics::collision::TileGrid;
+
+use super::fsm::{ActionState, LocomotionState, SlashDir};
+use super::{Player, PlayerEvent};
+
+const SPIKE_POGO_SYNTHETIC_ID: u32 = u32::MAX;
+
+pub fn slash_hitbox(player_aabb: &Aabb, dir: SlashDir) -> Aabb {
+    let cx = player_aabb.center_x();
+    let cy = player_aabb.center_y();
+    match dir {
+        SlashDir::Right => Aabb::new(player_aabb.right() - 6.0, cy - 34.0, 74.0, 68.0),
+        SlashDir::Left => Aabb::new(player_aabb.left() - 68.0, cy - 34.0, 74.0, 68.0),
+        SlashDir::Up => Aabb::new(cx - 38.0, player_aabb.top() - 66.0, 76.0, 72.0),
+        SlashDir::Down => Aabb::new(cx - 36.0, player_aabb.bottom() - 8.0, 72.0, 66.0),
+    }
+}
+
+fn resolve_slash_dir(player: &Player, input: &InputState) -> SlashDir {
+    // Wall-slide slash always swings away from the wall
+    if let LocomotionState::WallSlide { wall_dir } = player.locomotion {
+        return if wall_dir < 0 {
+            SlashDir::Right
+        } else {
+            SlashDir::Left
+        };
+    }
+
+    let grounded = player.locomotion == LocomotionState::Grounded;
+    if input.up_held {
+        SlashDir::Up
+    } else if input.down_held && !grounded {
+        SlashDir::Down
+    } else if player.facing < 0 {
+        SlashDir::Left
+    } else {
+        SlashDir::Right
+    }
+}
+
+/// Returns `true` if hitstop should be triggered this tick.
+pub fn update_action(
+    player: &mut Player,
+    dt: f32,
+    input: &mut InputState,
+    grid: &TileGrid,
+    enemies: &mut [Enemy],
+    tuning: &TuningParams,
+    events: &mut Vec<PlayerEvent>,
+) -> bool {
+    let mut trigger_hitstop = false;
+
+    // Cannot start a slash while dashing or hurt-stunned
+    if matches!(
+        player.locomotion,
+        LocomotionState::Dash { .. } | LocomotionState::HurtStun { .. }
+    ) {
+        return false;
+    }
+
+    let current = std::mem::replace(&mut player.action, ActionState::Ready);
+    match current {
+        ActionState::Ready => {
+            if player.slash_cooldown <= 0.0 && input.consume_slash() {
+                let dir = resolve_slash_dir(player, input);
+                if dir == SlashDir::Left {
+                    player.facing = -1;
+                } else if dir == SlashDir::Right {
+                    player.facing = 1;
+                }
+                player.last_slash_dir = dir;
+                player.slash_arc_facing = player.facing;
+                player.slash_arc_duration =
+                    (tuning.slash_active_ms + tuning.slash_recovery_ms) / 1000.0;
+                player.slash_cooldown = tuning.slash_cooldown_ms / 1000.0;
+                player.action = ActionState::SlashStartup {
+                    dir,
+                    timer: tuning.slash_startup_ms / 1000.0,
+                };
+            }
+        }
+        ActionState::SlashStartup { dir, timer } => {
+            let next = timer - dt;
+            if next <= 0.0 {
+                player.slash_arc_timer = player.slash_arc_duration;
+                events.push(PlayerEvent::Slashed { dir });
+                player.action = ActionState::SlashActive {
+                    dir,
+                    timer: tuning.slash_active_ms / 1000.0,
+                    hit_ids: Vec::new(),
+                };
+                // Run immediate hit check on frame 1 of active slash
+                if check_slash_hits(player, dir, grid, enemies, tuning, events) {
+                    trigger_hitstop = true;
+                }
+            } else {
+                player.action = ActionState::SlashStartup { dir, timer: next };
+            }
+        }
+        ActionState::SlashActive {
+            dir,
+            timer,
+            hit_ids,
+        } => {
+            player.action = ActionState::SlashActive {
+                dir,
+                timer,
+                hit_ids,
+            };
+            if check_slash_hits(player, dir, grid, enemies, tuning, events) {
+                trigger_hitstop = true;
+            }
+            if let ActionState::SlashActive {
+                dir,
+                timer,
+                hit_ids,
+            } = std::mem::replace(&mut player.action, ActionState::Ready)
+            {
+                let next = timer - dt;
+                if next <= 0.0 {
+                    player.action = ActionState::SlashRecovery {
+                        dir,
+                        timer: tuning.slash_recovery_ms / 1000.0,
+                    };
+                } else {
+                    player.action = ActionState::SlashActive {
+                        dir,
+                        timer: next,
+                        hit_ids,
+                    };
+                }
+            }
+        }
+        ActionState::SlashRecovery { dir, timer } => {
+            let next = timer - dt;
+            if next <= 0.0 {
+                player.action = ActionState::Ready;
+            } else {
+                player.action = ActionState::SlashRecovery { dir, timer: next };
+            }
+        }
+    }
+
+    trigger_hitstop
+}
+
+fn check_slash_hits(
+    player: &mut Player,
+    dir: SlashDir,
+    grid: &TileGrid,
+    enemies: &mut [Enemy],
+    tuning: &TuningParams,
+    events: &mut Vec<PlayerEvent>,
+) -> bool {
+    let mut trigger_hitstop = false;
+    let hitbox = slash_hitbox(&player.aabb, dir);
+
+    let ActionState::SlashActive { hit_ids, .. } = &mut player.action else {
+        return false;
+    };
+
+    // Enemy hits (PatrolBeetle & PogoOrb)
+    for enemy in enemies.iter_mut() {
+        if !enemy.alive || hit_ids.contains(&enemy.id) {
+            continue;
+        }
+        if hitbox.overlaps(&enemy.aabb) {
+            hit_ids.push(enemy.id);
+            let killed = enemy.take_hit(dir, tuning.recoil_vx);
+            let hx = enemy.aabb.center_x();
+            let hy = enemy.aabb.center_y();
+            trigger_hitstop = true;
+
+            if dir == SlashDir::Down {
+                player.vy = tuning.pogo_velocity;
+                player.air_dash_available = true;
+                player.silk = (player.silk + 12.0).min(100.0);
+                if killed {
+                    player.rosaries += 15;
+                }
+                player.scale_x = 0.78;
+                player.scale_y = 1.26;
+                events.push(PlayerEvent::Pogoed {
+                    x: hx,
+                    y: hy,
+                    is_spike: false,
+                });
+            } else {
+                player.silk = (player.silk + 18.0).min(100.0);
+                if killed {
+                    player.rosaries += 15;
+                }
+                // Horizontal recoil
+                let recoil_dir = match dir {
+                    SlashDir::Right => -1.0,
+                    SlashDir::Left => 1.0,
+                    _ => 0.0,
+                };
+                if recoil_dir != 0.0 {
+                    player.vx = recoil_dir * tuning.recoil_vx;
+                }
+                events.push(PlayerEvent::HitEnemy {
+                    x: hx,
+                    y: hy,
+                    dir,
+                    killed,
+                });
+            }
+        }
+    }
+
+    // Spike pogo (only when slashing downward)
+    if dir == SlashDir::Down && !hit_ids.contains(&SPIKE_POGO_SYNTHETIC_ID) {
+        if grid.overlaps_spike(&hitbox) {
+            hit_ids.push(SPIKE_POGO_SYNTHETIC_ID);
+            player.vy = tuning.pogo_velocity;
+            player.air_dash_available = true;
+            player.silk = (player.silk + 6.0).min(100.0);
+            player.scale_x = 0.78;
+            player.scale_y = 1.26;
+            trigger_hitstop = true;
+            events.push(PlayerEvent::Pogoed {
+                x: hitbox.center_x(),
+                y: hitbox.bottom() - 16.0,
+                is_spike: true,
+            });
+        }
+    }
+
+    trigger_hitstop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::timestep::FIXED_DT;
+    use crate::physics::collision::TileKind;
+
+    fn test_room() -> TileGrid {
+        let cols = 20;
+        let rows = 12;
+        let mut tiles = vec![TileKind::Empty; cols * rows];
+        for c in 0..cols {
+            tiles[c] = TileKind::Solid;
+            tiles[(rows - 1) * cols + c] = TileKind::Solid;
+        }
+        for r in 0..rows {
+            tiles[r * cols] = TileKind::Solid;
+            tiles[r * cols + (cols - 1)] = TileKind::Solid;
+        }
+        TileGrid::new(cols, rows, 40.0, tiles)
+    }
+
+    #[test]
+    fn coyote_time_allows_jump_after_leaving_ledge() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        // Start mid-air with remaining coyote timer
+        let mut player = Player::new(160.0, 160.0, &tuning);
+        player.coyote_timer = 0.08;
+        input.jump_buffer_ticks = 6;
+
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(player.vy < -500.0);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Jumped)));
+    }
+
+    #[test]
+    fn jump_buffer_fires_on_landing() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        // Floor is at y = 11 * 40 = 440; player height = 44 -> feet at 440 when y = 396
+        let mut player = Player::new(160.0, 394.0, &tuning);
+        player.vy = 200.0;
+        player.locomotion = LocomotionState::Airborne;
+        input.jump_buffer_ticks = 10;
+
+        // Tick 1: lands on floor, Tick 2: buffered jump fires
+        for _ in 0..3 {
+            player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+            input.decay_buffers();
+        }
+        assert!(player.vy < -400.0);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Jumped)));
+    }
+
+    #[test]
+    fn dash_cancels_slash_recovery() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(200.0, 396.0, &tuning);
+        player.locomotion = LocomotionState::Grounded;
+        player.action = ActionState::SlashRecovery {
+            dir: SlashDir::Right,
+            timer: 0.08,
+        };
+        input.dash_buffer_ticks = 8;
+
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert_eq!(player.action, ActionState::Ready);
+        assert!(matches!(player.locomotion, LocomotionState::Dash { .. }));
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Dashed { .. })));
+    }
+
+    #[test]
+    fn down_slash_pogo_bounces_and_refreshes_air_dash() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut orb = Enemy::new_pogo_orb(1, 200.0, 260.0);
+        let mut enemies = vec![orb.clone()];
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(205.0, 200.0, &tuning);
+        player.locomotion = LocomotionState::Airborne;
+        player.air_dash_available = false;
+        player.vy = 220.0;
+        player.action = ActionState::SlashActive {
+            dir: SlashDir::Down,
+            timer: 0.05,
+            hit_ids: Vec::new(),
+        };
+
+        let hitstop = player.step_sim(
+            FIXED_DT,
+            &mut input,
+            &grid,
+            &mut enemies,
+            &[],
+            &tuning,
+            &mut events,
+        );
+        orb = enemies[0].clone();
+        assert!(hitstop);
+        assert!(player.air_dash_available);
+        assert!((player.vy - tuning.pogo_velocity).abs() < 20.0);
+        assert!(orb.pulse_timer > 0.0);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Pogoed { is_spike: false, .. })));
+    }
+
+    #[test]
+    fn wall_jump_crosses_three_tile_shaft_without_stalling() {
+        let tuning = TuningParams::default();
+        let cols = 12;
+        let rows = 14;
+        let mut tiles = vec![TileKind::Empty; cols * rows];
+        for c in 0..cols {
+            tiles[c] = TileKind::Solid;
+            tiles[(rows - 1) * cols + c] = TileKind::Solid;
+        }
+        for r in 0..rows {
+            tiles[r * cols] = TileKind::Solid;
+            tiles[r * cols + (cols - 1)] = TileKind::Solid;
+        }
+        // 3-tile inner shaft: left wall at col 3 (right edge x = 160), right wall at col 7 (left edge x = 280)
+        for r in 1..rows - 1 {
+            tiles[r * cols + 3] = TileKind::Solid;
+            tiles[r * cols + 7] = TileKind::Solid;
+        }
+        let grid = TileGrid::new(cols, rows, 40.0, tiles);
+
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        // Start sliding on right wall: x = 280 - 24 = 256
+        let start_y = 320.0;
+        let mut player = Player::new(256.0, start_y, &tuning);
+        player.locomotion = LocomotionState::WallSlide { wall_dir: 1 };
+        player.vy = 100.0;
+        input.jump_buffer_ticks = 8;
+
+        let mut reached_left_wall = false;
+        let ticks = (0.35 / FIXED_DT).round() as usize;
+        for _ in 0..ticks {
+            player.step_sim(
+                FIXED_DT,
+                &mut input,
+                &grid,
+                &mut enemies,
+                &[],
+                &tuning,
+                &mut events,
+            );
+            input.decay_buffers();
+            if grid.is_touching_wall(&player.aabb, -1)
+                || player.locomotion == (LocomotionState::WallSlide { wall_dir: -1 })
+            {
+                reached_left_wall = true;
+                break;
+            }
+        }
+
+        assert!(
+            reached_left_wall,
+            "player stalled at x={:.1}, y={:.1}, vx={:.1}, vy={:.1}",
+            player.aabb.x, player.aabb.y, player.vx, player.vy
+        );
+        assert!(
+            player.aabb.y < start_y - 60.0,
+            "expected significant upward climb, start_y={start_y}, end_y={:.1}",
+            player.aabb.y
+        );
+    }
+
+    #[test]
+    fn wall_coyote_allows_jump_after_flicking_away() {
+        let tuning = TuningParams::default();
+        let cols = 12;
+        let rows = 12;
+        let mut tiles = vec![TileKind::Empty; cols * rows];
+        for c in 0..cols {
+            tiles[c] = TileKind::Solid;
+            tiles[(rows - 1) * cols + c] = TileKind::Solid;
+        }
+        for r in 0..rows {
+            tiles[r * cols] = TileKind::Solid;
+            tiles[r * cols + (cols - 1)] = TileKind::Solid;
+            tiles[r * cols + 7] = TileKind::Solid; // right wall at x = 280
+        }
+        let grid = TileGrid::new(cols, rows, 40.0, tiles);
+
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(256.0, 240.0, &tuning);
+        player.locomotion = LocomotionState::WallSlide { wall_dir: 1 };
+        player.vy = 80.0;
+
+        // Flick stick left for 4 ticks (33ms) before pressing Jump
+        input.move_x = -1;
+        for _ in 0..4 {
+            player.step_sim(
+                FIXED_DT,
+                &mut input,
+                &grid,
+                &mut enemies,
+                &[],
+                &tuning,
+                &mut events,
+            );
+            input.decay_buffers();
+        }
+
+        // Now press Jump
+        input.jump_buffer_ticks = 8;
+        player.step_sim(
+            FIXED_DT,
+            &mut input,
+            &grid,
+            &mut enemies,
+            &[],
+            &tuning,
+            &mut events,
+        );
+
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayerEvent::WallJumped { wall_dir: 1 })),
+            "expected WallJumped off right wall, got events={events:?}"
+        );
+        assert!(player.vx < -300.0);
+        assert!(player.vy < -500.0);
+    }
+
+    #[test]
+    fn silk_gain_and_bind_restores_mask() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let beetle = Enemy::new_beetle(1, 240.0, 396.0);
+        let mut enemies = vec![beetle];
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(200.0, 396.0, &tuning);
+        player.locomotion = LocomotionState::Grounded;
+        player.hp = 4;
+        player.silk = 45.0;
+        player.action = ActionState::SlashActive {
+            dir: SlashDir::Right,
+            timer: 0.05,
+            hit_ids: Vec::new(),
+        };
+
+        // Hit beetle -> grants +18 silk (45 -> 63)
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!((player.silk - 63.0).abs() < 0.01);
+
+        // Press Bind -> consumes 60 silk (63 -> 3) and restores 1 mask (4 -> 5)
+        input.bind_pressed = true;
+        player.invuln_timer = 0.5;
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert_eq!(player.hp, 5);
+        assert!((player.silk - 3.0).abs() < 0.01);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::BoundHeal { .. })));
+    }
+}

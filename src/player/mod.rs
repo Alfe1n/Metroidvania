@@ -1,0 +1,337 @@
+pub mod combat;
+pub mod fsm;
+pub mod movement;
+
+use crate::core::input::InputState;
+use crate::core::tuning::TuningParams;
+use crate::enemy::Enemy;
+use crate::physics::aabb::Aabb;
+use crate::physics::collision::TileGrid;
+
+use self::fsm::{ActionState, LocomotionState, SlashDir};
+
+#[derive(Debug, Clone, Copy)]
+pub enum PlayerEvent {
+    Jumped,
+    WallJumped { wall_dir: i8 },
+    Landed { impact_vy: f32 },
+    Dashed { dir: i8 },
+    WallSlideTick { wall_dir: i8 },
+    Slashed { #[allow(dead_code)] dir: SlashDir },
+    HitEnemy { x: f32, y: f32, dir: SlashDir, killed: bool },
+    Pogoed { x: f32, y: f32, is_spike: bool },
+    Hurt { x: f32, y: f32 },
+    BoundHeal { x: f32, y: f32 },
+    FullDeathRespawn,
+}
+
+#[derive(Debug, Clone)]
+pub struct Player {
+    pub aabb: Aabb,
+    pub vx: f32,
+    pub vy: f32,
+    pub facing: i8, // -1 left, +1 right
+
+    pub locomotion: LocomotionState,
+    pub action: ActionState,
+
+    pub coyote_timer: f32,
+    pub wall_jump_lock_timer: f32,
+    pub wall_coyote_timer: f32,
+    pub wall_coyote_dir: i8,
+    pub wall_stick_timer: f32,
+    pub wall_stick_dir: i8,
+    pub dash_cooldown: f32,
+    pub slash_cooldown: f32,
+    pub air_dash_available: bool,
+    pub invuln_timer: f32,
+    pub hit_flash_timer: f32,
+    pub drop_through_timer: f32,
+    pub wall_dust_timer: f32,
+
+    pub safe_respawn_x: f32,
+    pub safe_respawn_y: f32,
+    pub initial_spawn_x: f32,
+    pub initial_spawn_y: f32,
+
+    // Silksong HUD / Vitality state
+    pub hp: i32,
+    pub max_hp: i32,
+    pub silk: f32,
+    pub rosaries: u32,
+    pub mask_shake_timer: f32,
+    pub bind_flash_timer: f32,
+    pub respawn_fade_timer: f32,
+
+    // Visual spring state (updated outside hitstop too)
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub lean_angle: f32,
+    pub run_cycle: f32,
+    pub last_slash_dir: SlashDir,
+    pub slash_arc_timer: f32,
+    pub slash_arc_duration: f32,
+    pub slash_arc_facing: i8,
+}
+
+impl Player {
+    pub fn new(spawn_x: f32, spawn_y: f32, tuning: &TuningParams) -> Self {
+        Self {
+            aabb: Aabb::new(spawn_x, spawn_y, tuning.player_w, tuning.player_h),
+            vx: 0.0,
+            vy: 0.0,
+            facing: 1,
+            locomotion: LocomotionState::Airborne,
+            action: ActionState::Ready,
+            coyote_timer: 0.0,
+            wall_jump_lock_timer: 0.0,
+            wall_coyote_timer: 0.0,
+            wall_coyote_dir: 0,
+            wall_stick_timer: 0.0,
+            wall_stick_dir: 0,
+            dash_cooldown: 0.0,
+            slash_cooldown: 0.0,
+            air_dash_available: true,
+            invuln_timer: 0.0,
+            hit_flash_timer: 0.0,
+            drop_through_timer: 0.0,
+            wall_dust_timer: 0.0,
+            safe_respawn_x: spawn_x,
+            safe_respawn_y: spawn_y,
+            initial_spawn_x: spawn_x,
+            initial_spawn_y: spawn_y,
+            hp: 5,
+            max_hp: 5,
+            silk: 45.0,
+            rosaries: 0,
+            mask_shake_timer: 0.0,
+            bind_flash_timer: 0.0,
+            respawn_fade_timer: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            lean_angle: 0.0,
+            run_cycle: 0.0,
+            last_slash_dir: SlashDir::Right,
+            slash_arc_timer: 0.0,
+            slash_arc_duration: 0.14,
+            slash_arc_facing: 1,
+        }
+    }
+
+    pub fn reset_to(&mut self, x: f32, y: f32) {
+        self.aabb.x = x;
+        self.aabb.y = y;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.locomotion = LocomotionState::Airborne;
+        self.action = ActionState::Ready;
+        self.coyote_timer = 0.0;
+        self.wall_jump_lock_timer = 0.0;
+        self.wall_coyote_timer = 0.0;
+        self.wall_coyote_dir = 0;
+        self.wall_stick_timer = 0.0;
+        self.wall_stick_dir = 0;
+        self.dash_cooldown = 0.0;
+        self.slash_cooldown = 0.0;
+        self.air_dash_available = true;
+        self.invuln_timer = 0.0;
+        self.hit_flash_timer = 0.0;
+        self.drop_through_timer = 0.0;
+        self.scale_x = 1.0;
+        self.scale_y = 1.0;
+        self.lean_angle = 0.0;
+        self.slash_arc_timer = 0.0;
+        self.safe_respawn_x = x;
+        self.safe_respawn_y = y;
+        self.initial_spawn_x = x;
+        self.initial_spawn_y = y;
+        self.hp = self.max_hp;
+        self.silk = 45.0;
+        self.rosaries = 0;
+        self.mask_shake_timer = 0.0;
+        self.bind_flash_timer = 0.0;
+        self.respawn_fade_timer = 0.0;
+    }
+
+    pub fn step_sim(
+        &mut self,
+        dt: f32,
+        input: &mut InputState,
+        grid: &TileGrid,
+        enemies: &mut [Enemy],
+        safe_points: &[(f32, f32)],
+        tuning: &TuningParams,
+        events: &mut Vec<PlayerEvent>,
+    ) -> bool {
+        let mut request_hitstop = false;
+
+        // Tick timers
+        self.coyote_timer = (self.coyote_timer - dt).max(0.0);
+        self.wall_jump_lock_timer = (self.wall_jump_lock_timer - dt).max(0.0);
+        self.wall_coyote_timer = (self.wall_coyote_timer - dt).max(0.0);
+        self.wall_stick_timer = (self.wall_stick_timer - dt).max(0.0);
+        self.dash_cooldown = (self.dash_cooldown - dt).max(0.0);
+        self.slash_cooldown = (self.slash_cooldown - dt).max(0.0);
+        self.invuln_timer = (self.invuln_timer - dt).max(0.0);
+        self.drop_through_timer = (self.drop_through_timer - dt).max(0.0);
+
+        // Update locomotion + movement + dash-cancel
+        movement::update_locomotion(self, dt, input, grid, tuning, events);
+
+        // Update combat / action layer
+        let hitstop = combat::update_action(self, dt, input, grid, enemies, tuning, events);
+        if hitstop {
+            request_hitstop = true;
+        }
+
+        // Update nearest safe checkpoint when grounded safely
+        if self.locomotion == LocomotionState::Grounded && !grid.overlaps_spike(&self.aabb) {
+            let px = self.aabb.center_x();
+            let py = self.aabb.center_y();
+            for &(sx, sy) in safe_points {
+                let dist = ((px - sx).powi(2) + (py - sy).powi(2)).sqrt();
+                if dist < 96.0 {
+                    self.safe_respawn_x = sx - self.aabb.w * 0.5;
+                    self.safe_respawn_y = sy - self.aabb.h;
+                }
+            }
+        }
+
+        // Bind / Heal (Silksong spool mechanic: 60 silk -> +1 ivory mask)
+        if input.bind_pressed
+            && self.silk >= 60.0
+            && self.hp < self.max_hp
+            && !matches!(self.locomotion, LocomotionState::HurtStun { .. })
+        {
+            input.bind_pressed = false;
+            self.silk = (self.silk - 60.0).max(0.0);
+            self.hp = (self.hp + 1).min(self.max_hp);
+            self.bind_flash_timer = 0.45;
+            self.scale_x = 0.84;
+            self.scale_y = 1.18;
+            events.push(PlayerEvent::BoundHeal {
+                x: self.aabb.center_x(),
+                y: self.aabb.center_y(),
+            });
+        }
+
+        // Spike body hazard check
+        let hurtbox = self.aabb.inset(3.0, 4.0);
+        if self.invuln_timer <= 0.0 && grid.overlaps_spike(&hurtbox) {
+            self.hp -= 1;
+            self.mask_shake_timer = 0.38;
+            events.push(PlayerEvent::Hurt {
+                x: self.aabb.center_x(),
+                y: self.aabb.center_y(),
+            });
+            if self.hp <= 0 {
+                self.full_death_respawn();
+                events.push(PlayerEvent::FullDeathRespawn);
+            } else {
+                self.trigger_hazard_respawn();
+            }
+            request_hitstop = true;
+        }
+
+        // Enemy contact hazard (mild knockback/invuln, only PatrolBeetle)
+        if self.invuln_timer <= 0.0 {
+            for e in enemies.iter() {
+                if !e.alive || e.kind != crate::enemy::EnemyKind::PatrolBeetle {
+                    continue;
+                }
+                if hurtbox.overlaps(&e.aabb.inset(3.0, 3.0)) {
+                    let knock_dir = if self.aabb.center_x() < e.aabb.center_x() {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    self.hp -= 1;
+                    self.mask_shake_timer = 0.38;
+                    events.push(PlayerEvent::Hurt {
+                        x: self.aabb.center_x(),
+                        y: self.aabb.center_y(),
+                    });
+                    if self.hp <= 0 {
+                        self.full_death_respawn();
+                        events.push(PlayerEvent::FullDeathRespawn);
+                    } else {
+                        self.vx = knock_dir * 320.0;
+                        self.vy = -340.0;
+                        self.locomotion = LocomotionState::HurtStun { timer: 0.16 };
+                        self.action = ActionState::Ready;
+                        self.invuln_timer = 0.85;
+                        self.hit_flash_timer = 0.22;
+                        self.scale_x = 1.25;
+                        self.scale_y = 0.78;
+                    }
+                    request_hitstop = true;
+                    break;
+                }
+            }
+        }
+
+        // Run animation phase
+        if self.locomotion == LocomotionState::Grounded && self.vx.abs() > 25.0 {
+            self.run_cycle += dt * (self.vx.abs() / tuning.run_max_speed) * 14.0;
+        } else {
+            self.run_cycle = 0.0;
+        }
+
+        request_hitstop
+    }
+
+    pub fn trigger_hazard_respawn(&mut self) {
+        self.aabb.x = self.safe_respawn_x;
+        self.aabb.y = self.safe_respawn_y;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.locomotion = LocomotionState::Airborne;
+        self.action = ActionState::Ready;
+        self.wall_coyote_timer = 0.0;
+        self.wall_coyote_dir = 0;
+        self.wall_stick_timer = 0.0;
+        self.wall_stick_dir = 0;
+        self.air_dash_available = true;
+        self.invuln_timer = 0.75;
+        self.hit_flash_timer = 0.25;
+        self.scale_x = 0.75;
+        self.scale_y = 1.3;
+    }
+
+    pub fn full_death_respawn(&mut self) {
+        self.hp = self.max_hp;
+        self.silk = 45.0;
+        self.respawn_fade_timer = 0.55;
+        self.safe_respawn_x = self.initial_spawn_x;
+        self.safe_respawn_y = self.initial_spawn_y;
+        self.trigger_hazard_respawn();
+    }
+
+    /// Updates visual springs & slash fade even during hitstop.
+    pub fn update_visuals(&mut self, dt: f32, tuning: &TuningParams) {
+        let spring = (16.0 * dt).min(1.0);
+        self.scale_x += (1.0 - self.scale_x) * spring;
+        self.scale_y += (1.0 - self.scale_y) * spring;
+
+        let target_lean = match self.locomotion {
+            LocomotionState::Dash { dir, .. } => dir as f32 * 0.24,
+            LocomotionState::WallSlide { wall_dir } => -(wall_dir as f32) * 0.08,
+            _ => (self.vx / tuning.run_max_speed).clamp(-1.0, 1.0) * 0.14,
+        };
+        self.lean_angle += (target_lean - self.lean_angle) * (14.0 * dt).min(1.0);
+
+        self.hit_flash_timer = (self.hit_flash_timer - dt).max(0.0);
+        self.slash_arc_timer = (self.slash_arc_timer - dt).max(0.0);
+        self.mask_shake_timer = (self.mask_shake_timer - dt).max(0.0);
+        self.bind_flash_timer = (self.bind_flash_timer - dt).max(0.0);
+        self.respawn_fade_timer = (self.respawn_fade_timer - dt).max(0.0);
+    }
+
+    pub fn slash_arc_progress(&self) -> Option<f32> {
+        if self.slash_arc_timer > 0.0 && self.slash_arc_duration > 0.0 {
+            Some(1.0 - (self.slash_arc_timer / self.slash_arc_duration).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    }
+}

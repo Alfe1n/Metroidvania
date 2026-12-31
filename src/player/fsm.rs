@@ -1,0 +1,70 @@
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LocomotionState {
+    Grounded,
+    Airborne,
+    WallSlide { wall_dir: i8 }, // -1 left wall, +1 right wall
+    Dash { dir: i8, timer: f32 },
+    HurtStun { timer: f32 },
+}
+
+impl LocomotionState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Grounded => "Grounded",
+            Self::Airborne => "Airborne",
+            Self::WallSlide { .. } => "WallSlide",
+            Self::Dash { .. } => "Dash",
+            Self::HurtStun { .. } => "HurtStun",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlashDir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionState {
+    Ready,
+    SlashStartup {
+        dir: SlashDir,
+        timer: f32,
+    },
+    SlashActive {
+        dir: SlashDir,
+        timer: f32,
+        hit_ids: Vec<u32>,
+    },
+    SlashRecovery {
+        dir: SlashDir,
+        timer: f32,
+    },
+}
+
+impl ActionState {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Ready => "Ready",
+            Self::SlashStartup { .. } => "SlashStartup",
+            Self::SlashActive { .. } => "SlashActive",
+            Self::SlashRecovery { .. } => "SlashRecovery",
+        }
+    }
+
+    pub fn is_facing_locked(&self) -> bool {
+        matches!(self, Self::SlashStartup { .. } | Self::SlashActive { .. })
+    }
+
+    pub fn can_dash_cancel(&self) -> bool {
+        match self {
+            Self::Ready => true,
+            Self::SlashRecovery { .. } => true,
+            Self::SlashActive { hit_ids, .. } => !hit_ids.is_empty(),
+            Self::SlashStartup { .. } => false,
+        }
+    }
+}
