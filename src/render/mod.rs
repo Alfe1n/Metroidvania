@@ -4,6 +4,7 @@ pub mod color_grading;
 pub mod instancing;
 pub mod pbr;
 pub mod player;
+pub mod player_pbr;
 pub mod textures;
 pub mod volumetric;
 pub mod water;

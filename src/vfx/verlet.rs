@@ -2,6 +2,7 @@ use macroquad::prelude::*;
 
 pub const CAPE_NODES: usize = 9;
 pub const TAIL_NODES: usize = 6;
+pub const THREAD_NODES: usize = 6;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct VerletNode {
@@ -13,8 +14,10 @@ pub struct VerletNode {
 pub struct VerletCape {
     pub nodes: [VerletNode; CAPE_NODES],
     pub tail: [VerletNode; TAIL_NODES],
+    pub needle_thread: [VerletNode; THREAD_NODES],
     pub seg_len: f32,
     pub tail_seg_len: f32,
+    pub thread_seg_len: f32,
     time: f32,
     prev_facing: i8,
     prev_vx: f32,
@@ -35,11 +38,19 @@ impl VerletCape {
             let p = tail_anchor + vec2(-(i as f32) * tail_seg_len * 0.65, i as f32 * tail_seg_len * 0.55);
             *n = VerletNode { pos: p, prev: p };
         }
+        let thread_seg_len = 5.4;
+        let mut needle_thread = [VerletNode::default(); THREAD_NODES];
+        for (i, n) in needle_thread.iter_mut().enumerate() {
+            let p = anchor + vec2(-(i as f32) * thread_seg_len * 0.8, i as f32 * thread_seg_len * 0.35);
+            *n = VerletNode { pos: p, prev: p };
+        }
         Self {
             nodes,
             tail,
+            needle_thread,
             seg_len,
             tail_seg_len,
+            thread_seg_len,
             time: 0.0,
             prev_facing: 1,
             prev_vx: 0.0,
@@ -57,6 +68,11 @@ impl VerletCape {
         let tail_anchor = self.nodes[1].pos;
         for (i, n) in self.tail.iter_mut().enumerate() {
             let p = tail_anchor + vec2(back * i as f32 * self.tail_seg_len * 0.68, i as f32 * self.tail_seg_len * 0.50);
+            n.pos = p;
+            n.prev = p;
+        }
+        for (i, n) in self.needle_thread.iter_mut().enumerate() {
+            let p = anchor + vec2(back * i as f32 * self.thread_seg_len * 0.78, i as f32 * self.thread_seg_len * 0.38);
             n.pos = p;
             n.prev = p;
         }
@@ -241,97 +257,92 @@ impl VerletCape {
         }
     }
 
-    /// Zero-allocation layered crimson silk cloak + secondary scarf ribbon draw.
-    pub fn draw(&self, show_debug: bool) {
-        let mut left_pts = [Vec2::ZERO; CAPE_NODES];
-        let mut right_pts = [Vec2::ZERO; CAPE_NODES];
-        let flare = 1.0 + self.billow_t * 0.32;
+    /// Fixed-timestep 120Hz Verlet silk thread hanging from the Needle's ring pommel.
+    pub fn step_needle_thread(&mut self, dt: f32, pommel_pos: Vec2, player_vel: Vec2, facing: i8) {
+        if !dt.is_finite() || dt <= 0.0 || !pommel_pos.is_finite() || !player_vel.is_finite() {
+            return;
+        }
+        let h = dt.clamp(0.0, 0.012);
+        let dt_sq = h * h;
+        let back_dir = -(facing as f32);
 
-        for i in 0..CAPE_NODES {
-            let tangent = if i == 0 {
-                (self.nodes[1].pos - self.nodes[0].pos).normalize_or_zero()
-            } else if i == CAPE_NODES - 1 {
-                (self.nodes[CAPE_NODES - 1].pos - self.nodes[CAPE_NODES - 2].pos).normalize_or_zero()
-            } else {
-                (self.nodes[i + 1].pos - self.nodes[i - 1].pos).normalize_or_zero()
-            };
-            let normal = vec2(-tangent.y, tangent.x);
-            let t = i as f32 / (CAPE_NODES - 1) as f32;
-            let half_w = (7.2 * (1.0 - t * 0.68) + 1.2) * (1.0 + (flare - 1.0) * t);
-            left_pts[i] = self.nodes[i].pos + normal * half_w;
-            right_pts[i] = self.nodes[i].pos - normal * half_w;
+        for n in &mut self.needle_thread {
+            if !n.pos.is_finite() || !n.prev.is_finite() {
+                n.pos = pommel_pos;
+                n.prev = pommel_pos;
+            }
+        }
+        self.needle_thread[0].pos = pommel_pos;
+        self.needle_thread[0].prev = pommel_pos;
+
+        for (i, node) in self.needle_thread.iter_mut().enumerate().skip(1) {
+            let vel = (node.pos - node.prev) * 0.90;
+            node.prev = node.pos;
+            let flutter = (self.time * 5.8 + i as f32 * 1.15).sin() * 140.0
+                + (self.time * 9.3 + i as f32 * 0.7).cos() * 65.0;
+            let accel = vec2(
+                back_dir * 220.0 - player_vel.x * 2.1 + flutter,
+                260.0 - player_vel.y * 0.65,
+            );
+            node.pos += vel + accel * dt_sq;
         }
 
-        // Secondary flowing silk tail ribbon (drawn behind primary cloak body)
+        for _ in 0..3 {
+            self.needle_thread[0].pos = pommel_pos;
+            for i in 0..THREAD_NODES - 1 {
+                let a = self.needle_thread[i].pos;
+                let b = self.needle_thread[i + 1].pos;
+                let delta = b - a;
+                let dist = delta.length().max(0.0001);
+                let diff = (dist - self.thread_seg_len) / dist;
+                if i == 0 {
+                    self.needle_thread[i + 1].pos -= delta * diff;
+                } else {
+                    self.needle_thread[i].pos += delta * (diff * 0.40);
+                    self.needle_thread[i + 1].pos -= delta * (diff * 0.60);
+                }
+            }
+        }
+    }
+
+    pub fn billow(&self) -> f32 {
+        self.billow_t
+    }
+
+    /// Renders optional Verlet skeleton debug lines (`F1 -> [ON] Verlet`).
+    pub fn draw_debug(&self) {
+        for i in 0..CAPE_NODES - 1 {
+            draw_line(
+                self.nodes[i].pos.x,
+                self.nodes[i].pos.y,
+                self.nodes[i + 1].pos.x,
+                self.nodes[i + 1].pos.y,
+                1.2,
+                YELLOW,
+            );
+            draw_circle(self.nodes[i].pos.x, self.nodes[i].pos.y, 2.4, ORANGE);
+        }
         for i in 0..TAIL_NODES - 1 {
-            let t = i as f32 / (TAIL_NODES - 1) as f32;
-            let col = Color::new(0.70 - t * 0.18, 0.11, 0.22 + t * 0.04, 0.88 * (1.0 - t * 0.35));
-            let thick = 4.6 * (1.0 - t * 0.72) + 0.9;
             draw_line(
                 self.tail[i].pos.x,
                 self.tail[i].pos.y,
                 self.tail[i + 1].pos.x,
                 self.tail[i + 1].pos.y,
-                thick,
-                col,
-            );
-            draw_line(
-                self.tail[i].pos.x,
-                self.tail[i].pos.y - thick * 0.28,
-                self.tail[i + 1].pos.x,
-                self.tail[i + 1].pos.y - thick * 0.28,
                 1.0,
-                Color::new(1.0, 0.44, 0.56, 0.58 * (1.0 - t * 0.55)),
+                SKYBLUE,
             );
         }
-
-        // Primary layered crimson cloak body with inner shadow & crisp rose rim highlight
-        for i in 0..CAPE_NODES - 1 {
-            let t = i as f32 / (CAPE_NODES - 1) as f32;
-            let mid_a = (left_pts[i] + right_pts[i]) * 0.5;
-            let mid_b = (left_pts[i + 1] + right_pts[i + 1]) * 0.5;
-            let shadow_col = Color::new(0.56 - t * 0.18, 0.09, 0.18 + t * 0.04, 0.97 - t * 0.10);
-            let bright_col = Color::new(0.88 - t * 0.20, 0.16 + t * 0.04, 0.29 + t * 0.05, 0.97 - t * 0.10);
-
-            draw_triangle(left_pts[i], mid_a, left_pts[i + 1], bright_col);
-            draw_triangle(mid_a, mid_b, left_pts[i + 1], bright_col);
-            draw_triangle(mid_a, right_pts[i], mid_b, shadow_col);
-            draw_triangle(right_pts[i], right_pts[i + 1], mid_b, shadow_col);
-
+        for i in 0..THREAD_NODES - 1 {
             draw_line(
-                left_pts[i].x,
-                left_pts[i].y,
-                left_pts[i + 1].x,
-                left_pts[i + 1].y,
-                1.45,
-                Color::new(1.0, 0.48, 0.58, 0.78 * (1.0 - t * 0.45)),
+                self.needle_thread[i].pos.x,
+                self.needle_thread[i].pos.y,
+                self.needle_thread[i + 1].pos.x,
+                self.needle_thread[i + 1].pos.y,
+                1.0,
+                WHITE,
             );
         }
-
-        if show_debug {
-            for i in 0..CAPE_NODES - 1 {
-                draw_line(
-                    self.nodes[i].pos.x,
-                    self.nodes[i].pos.y,
-                    self.nodes[i + 1].pos.x,
-                    self.nodes[i + 1].pos.y,
-                    1.2,
-                    YELLOW,
-                );
-                draw_circle(self.nodes[i].pos.x, self.nodes[i].pos.y, 2.4, ORANGE);
-            }
-            for i in 0..TAIL_NODES - 1 {
-                draw_line(
-                    self.tail[i].pos.x,
-                    self.tail[i].pos.y,
-                    self.tail[i + 1].pos.x,
-                    self.tail[i + 1].pos.y,
-                    1.0,
-                    SKYBLUE,
-                );
-            }
-            draw_circle(self.nodes[CAPE_NODES - 1].pos.x, self.nodes[CAPE_NODES - 1].pos.y, 2.4, ORANGE);
-        }
+        draw_circle(self.nodes[CAPE_NODES - 1].pos.x, self.nodes[CAPE_NODES - 1].pos.y, 2.4, ORANGE);
     }
 }
 

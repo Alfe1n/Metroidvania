@@ -8,6 +8,8 @@ pub struct GameCamera {
     pub look_ahead_x: f32,
     pub trauma: f32,
     pub shake_dir: Vec2,
+    pub zoom_scale: f32,
+    pub target_zoom: f32,
     shake_time: f32,
 }
 
@@ -18,6 +20,8 @@ impl GameCamera {
             look_ahead_x: 0.0,
             trauma: 0.0,
             shake_dir: Vec2::ZERO,
+            zoom_scale: 1.0,
+            target_zoom: 1.0,
             shake_time: 0.0,
         }
     }
@@ -56,6 +60,7 @@ impl GameCamera {
         let smooth_y = 1.0 - (-7.0 * dt).exp();
         self.pos.x += (desired_x - self.pos.x) * smooth_x;
         self.pos.y += (desired_y - self.pos.y) * smooth_y;
+        self.zoom_scale += (self.target_zoom - self.zoom_scale) * (1.0 - (-10.0 * dt).exp());
 
         self.clamp_to_bounds(world_w, world_h);
     }
@@ -67,14 +72,15 @@ impl GameCamera {
     }
 
     fn clamp_to_bounds(&mut self, world_w: f32, world_h: f32) {
-        let half_w = LOGICAL_W * 0.5;
-        let half_h = LOGICAL_H * 0.5;
-        if world_w > LOGICAL_W {
+        let z = self.zoom_scale.max(0.5);
+        let half_w = (LOGICAL_W * 0.5) / z;
+        let half_h = (LOGICAL_H * 0.5) / z;
+        if world_w > half_w * 2.0 {
             self.pos.x = self.pos.x.clamp(half_w, world_w - half_w);
         } else {
             self.pos.x = world_w * 0.5;
         }
-        if world_h > LOGICAL_H {
+        if world_h > half_h * 2.0 {
             self.pos.y = self.pos.y.clamp(half_h, world_h - half_h);
         } else {
             self.pos.y = world_h * 0.5;
@@ -111,17 +117,20 @@ impl GameCamera {
         let vy = ((sh - vh) * 0.5).round() as i32;
         let viewport = (vx, vy, vw.round() as i32, vh.round() as i32);
 
+        let z = self.zoom_scale.clamp(0.5, 4.0);
+        let view_w = LOGICAL_W / z;
+        let view_h = LOGICAL_H / z;
         let target = self.pos + self.shake_offset();
         let cam_rect = [
-            target.x - LOGICAL_W * 0.5,
-            target.y - LOGICAL_H * 0.5,
-            LOGICAL_W,
-            LOGICAL_H,
+            target.x - view_w * 0.5,
+            target.y - view_h * 0.5,
+            view_w,
+            view_h,
         ];
 
         let rt_cam = Camera2D {
             target,
-            zoom: vec2(2.0 / LOGICAL_W, 2.0 / LOGICAL_H),
+            zoom: vec2(2.0 / view_w, 2.0 / view_h),
             offset: vec2(0.0, 0.0),
             rotation: 0.0,
             render_target: Some(rt),
@@ -129,7 +138,7 @@ impl GameCamera {
         };
         let screen_cam = Camera2D {
             target,
-            zoom: vec2(2.0 / LOGICAL_W, 2.0 / LOGICAL_H),
+            zoom: vec2(2.0 / view_w, 2.0 / view_h),
             offset: vec2(0.0, 0.0),
             rotation: 0.0,
             render_target: None,

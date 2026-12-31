@@ -26,7 +26,10 @@ use render::camera::GameCamera;
 use render::color_grading::{ColorGradeParams, ColorGradingRenderer};
 use render::instancing::{FoliageWakeSim, InstancedEnvironment};
 use render::pbr::PbrArenaRenderer;
-use render::player::{draw_player, PlayerVisualSnapshot};
+use render::player::{
+    build_silk_knight_mesh, compute_needle_pommel, draw_player_aura, PlayerVisualSnapshot,
+};
+use render::player_pbr::CharacterPbrRenderer;
 use render::textures::GameTextures;
 use render::volumetric::VolumetricRenderer;
 use render::water::{WaterRenderer, WaterWaveSim, WAVE_COLS};
@@ -75,6 +78,7 @@ async fn main() {
     composite_rt.texture.set_filter(FilterMode::Linear);
     let instanced = InstancedEnvironment::new(&grid);
     let pbr_arena = PbrArenaRenderer::new(&grid);
+    let mut char_pbr = CharacterPbrRenderer::new();
     let water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
     let volumetric = VolumetricRenderer::new(&grid);
     let bloom = BloomRenderer::new(scene_rt.texture.raw_miniquad_id());
@@ -132,6 +136,9 @@ async fn main() {
 
         if input.debug_toggle_pressed {
             debug.toggle();
+        }
+        if is_key_pressed(KeyCode::F2) {
+            camera.target_zoom = if camera.target_zoom > 1.5 { 1.0 } else { 2.3 };
         }
         if is_key_pressed(KeyCode::M) {
             debug.audio_mode = if debug.audio_mode == 0 { 1 } else { 0 };
@@ -371,6 +378,9 @@ async fn main() {
                 player.aabb.bottom(),
                 player.locomotion == LocomotionState::Grounded,
             );
+            let snap_pommel = PlayerVisualSnapshot::from_player(&player);
+            let pommel_pos = compute_needle_pommel(&snap_pommel);
+            cape.step_needle_thread(FIXED_DT, pommel_pos, vec2(player.vx, player.vy), player.facing);
             foliage_wakes.step_fixed(FIXED_DT);
             water_waves.step_fixed(FIXED_DT);
 
@@ -530,17 +540,6 @@ async fn main() {
         draw_detailed_enemies(&enemies, time_sec, &textures, debug.show_hitboxes);
 
         particles.draw_ghosts();
-        cape.draw(debug.show_verlet);
-
-        let snap = PlayerVisualSnapshot::from_player(&player);
-        draw_player(&snap, &textures);
-
-        if let Some(progress) = player.slash_arc_progress() {
-            draw_slash_arc(&player.aabb, player.last_slash_dir, progress, &textures);
-        }
-
-        particles.draw_particles();
-        combat_light.draw_world_flare(&textures);
         instanced.draw_foliage(
             rt_pass,
             rt_mvp,
@@ -552,6 +551,29 @@ async fn main() {
             matches!(player.locomotion, LocomotionState::Dash { .. }),
             foliage_wakes.pack_uniforms(),
         );
+
+        let snap = PlayerVisualSnapshot::from_player(&player);
+        draw_player_aura(&snap, &textures);
+        build_silk_knight_mesh(&mut char_pbr.mesh, &snap, &cape);
+        char_pbr.draw(
+            rt_pass,
+            rt_mvp,
+            rt_vp,
+            time_sec,
+            debug.pbr_debug_mode,
+            &light_pos,
+            &light_col,
+        );
+        if debug.show_verlet {
+            cape.draw_debug();
+        }
+
+        if let Some(progress) = player.slash_arc_progress() {
+            draw_slash_arc(&player.aabb, player.last_slash_dir, progress, &textures);
+        }
+
+        particles.draw_particles();
+        combat_light.draw_world_flare(&textures);
         draw_foreground_depth(&camera, world_w, world_h, time_sec);
 
         if debug.show_hitboxes {
