@@ -129,16 +129,42 @@ pub fn update_locomotion(
         if now_in_water {
             player.vy *= 0.48;
         }
-        events.push(PlayerEvent::WaterSplash {
-            x: player.aabb.center_x(),
-            y: player.aabb.bottom(),
-            entering: now_in_water,
-            speed,
-        });
+        if player.water_splash_cooldown <= 0.0 {
+            player.water_splash_cooldown = 0.30;
+            events.push(PlayerEvent::WaterSplash {
+                x: player.aabb.center_x(),
+                y: player.aabb.bottom(),
+                entering: now_in_water,
+                speed,
+            });
+        }
         player.in_water = now_in_water;
     }
     if now_in_water {
         player.air_dash_available = true;
+        if player.vx.abs() > 45.0 {
+            player.water_wade_timer -= dt;
+            if player.water_wade_timer <= 0.0 {
+                player.water_wade_timer = 0.36;
+                events.push(PlayerEvent::WaterWade {
+                    x: player.aabb.center_x(),
+                    y: player.aabb.bottom(),
+                });
+            }
+        } else {
+            player.water_wade_timer = 0.14;
+        }
+    } else if grounded && player.vx.abs() > 65.0 {
+        player.footstep_timer -= dt;
+        if player.footstep_timer <= 0.0 {
+            player.footstep_timer = 0.25;
+            events.push(PlayerEvent::Footstep {
+                x: player.aabb.center_x(),
+                y: player.aabb.bottom(),
+            });
+        }
+    } else {
+        player.footstep_timer = 0.08;
     }
 
     if grounded {
@@ -230,12 +256,15 @@ pub fn update_locomotion(
             player.scale_x = 0.76;
             player.scale_y = 1.30;
             events.push(PlayerEvent::Jumped);
-            events.push(PlayerEvent::WaterSplash {
-                x: player.aabb.center_x(),
-                y: player.aabb.bottom(),
-                entering: false,
-                speed: 240.0,
-            });
+            if player.water_splash_cooldown <= 0.0 {
+                player.water_splash_cooldown = 0.34;
+                events.push(PlayerEvent::WaterSplash {
+                    x: player.aabb.center_x(),
+                    y: player.aabb.bottom(),
+                    entering: false,
+                    speed: 240.0,
+                });
+            }
         } else {
             let wall_dir = if let LocomotionState::WallSlide { wall_dir } = player.locomotion {
                 Some(wall_dir)

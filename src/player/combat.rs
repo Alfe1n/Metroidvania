@@ -541,4 +541,36 @@ mod tests {
         assert!(player.vy < -500.0, "expected water leap upward, got {}", player.vy);
         assert!(events.iter().any(|e| matches!(e, PlayerEvent::Jumped)));
     }
+
+    #[test]
+    fn water_leap_suppresses_duplicate_exit_splash() {
+        let tuning = TuningParams::default();
+        let mut grid = test_room();
+        // Water starts at row 6 (y = 240)
+        for r in 6..11 {
+            for c in 4..10 {
+                grid.tiles[r * grid.cols + c] = TileKind::Water;
+            }
+        }
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(240.0, 210.0, &tuning);
+        player.in_water = true;
+        player.water_splash_cooldown = 0.0;
+        input.jump_buffer_ticks = 6;
+
+        for _ in 0..20 {
+            player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+            input.decay_buffers();
+        }
+        let splash_count = events
+            .iter()
+            .filter(|e| matches!(e, PlayerEvent::WaterSplash { .. }))
+            .count();
+        assert_eq!(
+            splash_count, 1,
+            "expected exactly 1 splash on water leap exit, got {splash_count} ({events:?})"
+        );
+    }
 }

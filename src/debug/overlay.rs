@@ -15,6 +15,7 @@ pub struct DebugOverlay {
     pub volumetric_intensity: f32,
     pub grade_preset: u8, // 0 Auto (Biome), 1 Silksong Moss, 2 Crimson Citadel, 3 Abyssal Nocturne, 4 Warm Relic, 5 OFF
     pub grade_intensity: f32,
+    pub audio_mode: u8, // 0 Music + Ambience, 1 Ambience Only, 2 SFX Only, 3 Muted
     pub pbr_debug_mode: u8, // 0 Final PBR, 1 Albedo, 2 Normal Map, 3 ORM
     active_slider: Option<usize>,
 }
@@ -33,6 +34,7 @@ impl Default for DebugOverlay {
             volumetric_intensity: 1.0,
             grade_preset: 0,
             grade_intensity: 1.0,
+            audio_mode: 0,
             pbr_debug_mode: 0,
             active_slider: None,
         }
@@ -88,7 +90,7 @@ impl DebugOverlay {
         let px = 16.0;
         let py = 88.0;
         let pw = 340.0;
-        let ph = 536.0;
+        let ph = 562.0;
 
         draw_rectangle(px, py, pw, ph, Color::new(0.05, 0.06, 0.10, 0.92));
         draw_rectangle_lines(px, py, pw, ph, 1.5, Color::new(0.82, 0.25, 0.36, 0.85));
@@ -244,6 +246,33 @@ impl DebugOverlay {
         draw_rectangle(bx, sy, bw, bh, grade_bg);
         draw_rectangle_lines(bx, sy, bw, bh, 1.0, Color::new(0.68, 0.78, 0.50, 0.85));
         draw_text(grade_label, bx + 10.0, sy + 16.0, 14.0, WHITE);
+        sy += 27.0;
+
+        // Audio Mode cycle button (M hotkey toggles music)
+        let hover_aud = mx >= bx && mx <= bx + bw && my >= sy && my <= sy + bh;
+        if pressed && hover_aud {
+            self.audio_mode = (self.audio_mode + 1) % 4;
+        }
+        let aud_label = match self.audio_mode {
+            0 => "Audio: Music + Ambience",
+            1 => "Audio: Ambience Only",
+            2 => "Audio: SFX Only",
+            _ => "Audio: Muted",
+        };
+        let aud_bg = if self.audio_mode == 3 {
+            if hover_aud {
+                Color::new(0.26, 0.16, 0.20, 0.92)
+            } else {
+                Color::new(0.18, 0.11, 0.14, 0.92)
+            }
+        } else if hover_aud {
+            Color::new(0.24, 0.34, 0.44, 0.95)
+        } else {
+            Color::new(0.14, 0.22, 0.30, 0.92)
+        };
+        draw_rectangle(bx, sy, bw, bh, aud_bg);
+        draw_rectangle_lines(bx, sy, bw, bh, 1.0, Color::new(0.55, 0.72, 0.88, 0.85));
+        draw_text(aud_label, bx + 10.0, sy + 16.0, 14.0, WHITE);
         sy += 27.0;
 
         // PBR Channel Inspector cycle button

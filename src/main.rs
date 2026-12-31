@@ -129,6 +129,9 @@ async fn main() {
         if input.debug_toggle_pressed {
             debug.toggle();
         }
+        if is_key_pressed(KeyCode::M) {
+            debug.audio_mode = if debug.audio_mode == 0 { 1 } else { 0 };
+        }
 
         if input.reset_pressed {
             player.reset_to(level.player_spawn.0, level.player_spawn.1);
@@ -181,7 +184,7 @@ async fn main() {
                         cape.impulse(vec2(0.0, 260.0));
                     }
                     PlayerEvent::WallJumped { wall_dir } => {
-                        audio.play_jump();
+                        audio.play_wall_jump();
                         let wx = if wall_dir > 0 {
                             player.aabb.right()
                         } else {
@@ -236,9 +239,11 @@ async fn main() {
                         combat_light.trigger(px + ox, py + oy, [1.0, 0.94, 0.88], 4.6, 260.0, 0.14);
                     }
                     PlayerEvent::HitEnemy { x, y, dir, killed } => {
-                        audio.play_hit();
                         if killed {
+                            audio.play_kill();
                             kill_hit = true;
+                        } else {
+                            audio.play_hit();
                         }
                         let shake_vec = match dir {
                             SlashDir::Left => vec2(-1.0, 0.0),
@@ -259,7 +264,7 @@ async fn main() {
                         hit_screen_flash = hit_screen_flash.max(if killed { 0.15 } else { 0.08 });
                     }
                     PlayerEvent::Pogoed { x, y, is_spike } => {
-                        audio.play_pogo();
+                        audio.play_pogo(is_spike);
                         camera.add_shake(0.38, vec2(0.0, 1.0));
                         particles.spawn_pogo_white_hit(x, y, is_spike);
                         combat_light.trigger(
@@ -310,10 +315,17 @@ async fn main() {
                         );
                         title_card.show("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
                     }
-                    PlayerEvent::WaterSplash { x, y, entering, .. } => {
-                        audio.play_splash();
+                    PlayerEvent::WaterSplash { x, y, entering, speed } => {
+                        audio.play_water_splash(entering, speed);
                         let count = if entering { 11 } else { 7 };
                         particles.spawn_water_splash(x, y, count);
+                    }
+                    PlayerEvent::WaterWade { x, y } => {
+                        audio.play_water_wade();
+                        particles.spawn_water_splash(x, y, 2);
+                    }
+                    PlayerEvent::Footstep { .. } => {
+                        audio.play_footstep();
                     }
                 }
             }
@@ -386,9 +398,29 @@ async fn main() {
         );
         camera.update_shake(frame_dt);
 
-        // Smoothly interpolate biome color grade across cavern regions
+        // Smoothly interpolate biome color grade and dynamic water proximity audio mix
         let target_biome_grade = ColorGradeParams::for_region(reg_id);
         active_biome_grade = active_biome_grade.lerp(&target_biome_grade, (frame_dt * 2.2).clamp(0.0, 1.0));
+
+        let p_col = (player.aabb.center_x() / grid.tile_size).floor() as isize;
+        let p_row = (player.aabb.center_y() / grid.tile_size).floor() as isize;
+        let mut nearest_water_d2 = f32::INFINITY;
+        for dr in -4isize..=4 {
+            for dc in -6isize..=6 {
+                if grid.get(p_col + dc, p_row + dr) == physics::collision::TileKind::Water {
+                    let d2 = (dc * dc + dr * dr) as f32;
+                    if d2 < nearest_water_d2 {
+                        nearest_water_d2 = d2;
+                    }
+                }
+            }
+        }
+        let water_proximity = if nearest_water_d2.is_finite() {
+            (1.0 - (nearest_water_d2.sqrt() / 7.2)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        audio.update_mix(frame_dt, water_proximity, player.in_water, debug.audio_mode);
 
         // --- RENDER ---
         let (rt_cam, _screen_cam, viewport, cam_rect) = camera.frame_cameras(scene_rt.clone());

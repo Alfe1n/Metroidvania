@@ -23,7 +23,9 @@ pub enum PlayerEvent {
     Hurt { x: f32, y: f32 },
     BoundHeal { x: f32, y: f32 },
     FullDeathRespawn,
-    WaterSplash { x: f32, y: f32, entering: bool, #[allow(dead_code)] speed: f32 },
+    WaterSplash { x: f32, y: f32, entering: bool, speed: f32 },
+    WaterWade { x: f32, y: f32 },
+    Footstep { #[allow(dead_code)] x: f32, #[allow(dead_code)] y: f32 },
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +52,9 @@ pub struct Player {
     pub drop_through_timer: f32,
     pub wall_dust_timer: f32,
     pub in_water: bool,
+    pub water_splash_cooldown: f32,
+    pub water_wade_timer: f32,
+    pub footstep_timer: f32,
 
     pub safe_respawn_x: f32,
     pub safe_respawn_y: f32,
@@ -99,6 +104,9 @@ impl Player {
             drop_through_timer: 0.0,
             wall_dust_timer: 0.0,
             in_water: false,
+            water_splash_cooldown: 0.0,
+            water_wade_timer: 0.0,
+            footstep_timer: 0.0,
             safe_respawn_x: spawn_x,
             safe_respawn_y: spawn_y,
             initial_spawn_x: spawn_x,
@@ -141,6 +149,9 @@ impl Player {
         self.hit_flash_timer = 0.0;
         self.drop_through_timer = 0.0;
         self.in_water = false;
+        self.water_splash_cooldown = 0.0;
+        self.water_wade_timer = 0.0;
+        self.footstep_timer = 0.0;
         self.scale_x = 1.0;
         self.scale_y = 1.0;
         self.lean_angle = 0.0;
@@ -178,6 +189,7 @@ impl Player {
         self.slash_cooldown = (self.slash_cooldown - dt).max(0.0);
         self.invuln_timer = (self.invuln_timer - dt).max(0.0);
         self.drop_through_timer = (self.drop_through_timer - dt).max(0.0);
+        self.water_splash_cooldown = (self.water_splash_cooldown - dt).max(0.0);
 
         // Update locomotion + movement + dash-cancel
         movement::update_locomotion(self, dt, input, grid, tuning, events);
@@ -303,6 +315,9 @@ impl Player {
         self.wall_stick_dir = 0;
         self.air_dash_available = true;
         self.in_water = false;
+        self.water_splash_cooldown = 0.0;
+        self.water_wade_timer = 0.0;
+        self.footstep_timer = 0.0;
         self.invuln_timer = 0.75;
         self.hit_flash_timer = 0.25;
         self.scale_x = 0.75;
