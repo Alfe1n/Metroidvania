@@ -23,6 +23,7 @@ use player::fsm::{ActionState, LocomotionState, SlashDir};
 use player::{Player, PlayerEvent};
 use render::bloom::BloomRenderer;
 use render::camera::GameCamera;
+use render::color_grading::{ColorGradeParams, ColorGradingRenderer};
 use render::instancing::InstancedEnvironment;
 use render::pbr::PbrArenaRenderer;
 use render::player::{draw_player, PlayerVisualSnapshot};
@@ -70,11 +71,18 @@ async fn main() {
     let grid = level.grid;
     let scene_rt = render_target(1280, 720);
     scene_rt.texture.set_filter(FilterMode::Linear);
+    let composite_rt = render_target(1280, 720);
+    composite_rt.texture.set_filter(FilterMode::Linear);
     let instanced = InstancedEnvironment::new(&grid);
     let pbr_arena = PbrArenaRenderer::new(&grid);
     let water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
     let volumetric = VolumetricRenderer::new(&grid);
     let bloom = BloomRenderer::new(scene_rt.texture.raw_miniquad_id());
+    let color_grading = ColorGradingRenderer::new(
+        scene_rt.texture.raw_miniquad_id(),
+        composite_rt.texture.raw_miniquad_id(),
+    );
+    let mut active_biome_grade = ColorGradeParams::for_region(0);
     let world_w = grid.world_width();
     let world_h = grid.world_height();
     let safe_points = level.safe_points;
@@ -340,9 +348,14 @@ async fn main() {
         );
         camera.update_shake(frame_dt);
 
+        // Smoothly interpolate biome color grade across cavern regions
+        let target_biome_grade = ColorGradeParams::for_region(reg_id);
+        active_biome_grade = active_biome_grade.lerp(&target_biome_grade, (frame_dt * 2.2).clamp(0.0, 1.0));
+
         // --- RENDER ---
-        let (rt_cam, screen_cam, viewport, cam_rect) = camera.frame_cameras(scene_rt.clone());
+        let (rt_cam, _screen_cam, viewport, cam_rect) = camera.frame_cameras(scene_rt.clone());
         let rt_pass = Some(scene_rt.render_pass.raw_miniquad_id());
+        let comp_pass = composite_rt.render_pass.raw_miniquad_id();
         let rt_mvp = rt_cam.matrix();
         let rt_vp = (0, 0, 1280, 720);
 
@@ -425,22 +438,12 @@ async fn main() {
             get_internal_gl().flush();
         }
 
-        // Pass 2: Blit offscreen scene into letterboxed viewport + draw Planar-Reflected Water over it
-        set_default_camera();
-        clear_background(Color::new(0.015, 0.025, 0.030, 1.0));
-        draw_texture_ex(
-            &scene_rt.texture,
-            viewport.0 as f32,
-            viewport.1 as f32,
-            WHITE,
-            DrawTextureParams {
-                dest_size: Some(vec2(viewport.2 as f32, viewport.3 as f32)),
-                ..Default::default()
-            },
-        );
+        // Pass 2: Composite world + Water + Volumetric + Bloom into offscreen composite_rt
+        color_grading.copy_to_composite(comp_pass);
         water.draw(
-            screen_cam.matrix(),
-            viewport,
+            Some(comp_pass),
+            rt_mvp,
+            rt_vp,
             cam_rect,
             time_sec,
             if debug.enable_reflections { 1.0 } else { 0.0 },
@@ -451,7 +454,8 @@ async fn main() {
         );
         if debug.enable_volumetric {
             volumetric.apply(
-                viewport,
+                Some(comp_pass),
+                rt_vp,
                 cam_rect,
                 time_sec,
                 debug.volumetric_intensity,
@@ -460,8 +464,16 @@ async fn main() {
             );
         }
         if debug.enable_bloom {
-            bloom.apply(viewport, debug.bloom_intensity);
+            bloom.apply(Some(comp_pass), rt_vp, debug.bloom_intensity);
         }
+
+        // Present color-graded composite_rt to letterboxed screen viewport
+        set_default_camera();
+        clear_background(Color::new(0.012, 0.018, 0.022, 1.0));
+        let (grade_params, grade_on) =
+            ColorGradeParams::for_preset(debug.grade_preset, &active_biome_grade);
+        let grade_strength = if grade_on { debug.grade_intensity } else { 0.0 };
+        color_grading.present(viewport, &grade_params, grade_strength, time_sec);
 
         // Pass 3: Screen-space Post, HUD, Minimap, Title Card & Debug Overlay
         set_default_camera();

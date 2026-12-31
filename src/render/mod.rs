@@ -1,5 +1,6 @@
 pub mod bloom;
 pub mod camera;
+pub mod color_grading;
 pub mod instancing;
 pub mod pbr;
 pub mod player;

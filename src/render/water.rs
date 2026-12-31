@@ -1,8 +1,8 @@
 use macroquad::miniquad::{
     Bindings, BlendFactor, BlendState, BlendValue, BufferLayout, BufferSource, BufferType,
-    BufferUsage, Equation, PassAction, Pipeline, PipelineParams, ShaderMeta, ShaderSource,
-    TextureId, UniformBlockLayout, UniformDesc, UniformType, UniformsSource, VertexAttribute,
-    VertexFormat, VertexStep,
+    BufferUsage, Equation, PassAction, Pipeline, PipelineParams, RenderPass, ShaderMeta,
+    ShaderSource, TextureId, UniformBlockLayout, UniformDesc, UniformType, UniformsSource,
+    VertexAttribute, VertexFormat, VertexStep,
 };
 use macroquad::prelude::*;
 
@@ -288,6 +288,7 @@ impl WaterRenderer {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
+        render_pass: Option<RenderPass>,
         mvp: Mat4,
         viewport: (i32, i32, i32, i32),
         cam_rect: [f32; 4],
@@ -304,7 +305,7 @@ impl WaterRenderer {
         let mut gl = unsafe { get_internal_gl() };
         gl.flush();
         let ctx = &mut *gl.quad_context;
-        ctx.begin_default_pass(PassAction::Nothing);
+        ctx.begin_pass(render_pass, PassAction::Nothing);
         ctx.apply_viewport(viewport.0, viewport.1, viewport.2, viewport.3);
         ctx.apply_pipeline(&self.pipeline);
         ctx.apply_bindings(&self.bindings);

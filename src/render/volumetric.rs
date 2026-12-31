@@ -263,6 +263,7 @@ pub struct VolumetricRenderer {
     raymarch_pipeline: Pipeline,
     blur_pipeline: Pipeline,
     composite_pipeline: Pipeline,
+    fbo_composite_pipeline: Pipeline,
     raymarch_bindings: Bindings,
     blur_a_to_b_bindings: Bindings,
     blur_b_to_a_bindings: Bindings,
@@ -357,6 +358,16 @@ impl VolumetricRenderer {
             )
             .expect("volumetric composite shader failed to compile");
 
+        let fbo_composite_shader = ctx
+            .new_shader(
+                ShaderSource::Glsl {
+                    vertex: FBO_VERT,
+                    fragment: COMPOSITE_FRAG,
+                },
+                make_tex_meta(),
+            )
+            .expect("volumetric fbo composite shader failed to compile");
+
         let attrs = [VertexAttribute::with_buffer("a_pos", VertexFormat::Float2, 0)];
         let layouts = [BufferLayout::default()];
 
@@ -372,18 +383,25 @@ impl VolumetricRenderer {
             blur_shader,
             PipelineParams::default(),
         );
+        let additive_params = PipelineParams {
+            color_blend: Some(BlendState::new(
+                Equation::Add,
+                BlendFactor::One,
+                BlendFactor::One,
+            )),
+            ..Default::default()
+        };
         let composite_pipeline = ctx.new_pipeline(
             &layouts,
             &attrs,
             composite_shader,
-            PipelineParams {
-                color_blend: Some(BlendState::new(
-                    Equation::Add,
-                    BlendFactor::One,
-                    BlendFactor::One,
-                )),
-                ..Default::default()
-            },
+            additive_params,
+        );
+        let fbo_composite_pipeline = ctx.new_pipeline(
+            &layouts,
+            &attrs,
+            fbo_composite_shader,
+            additive_params,
         );
 
         let raymarch_bindings = Bindings {
@@ -416,6 +434,7 @@ impl VolumetricRenderer {
             raymarch_pipeline,
             blur_pipeline,
             composite_pipeline,
+            fbo_composite_pipeline,
             raymarch_bindings,
             blur_a_to_b_bindings,
             blur_b_to_a_bindings,
@@ -428,6 +447,7 @@ impl VolumetricRenderer {
     #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &self,
+        render_pass: Option<RenderPass>,
         viewport: (i32, i32, i32, i32),
         cam_rect: [f32; 4],
         time_sec: f32,
@@ -506,10 +526,15 @@ impl VolumetricRenderer {
         ctx.draw(0, QUAD_INDICES.len() as i32, 1);
         ctx.end_render_pass();
 
-        // 4. Additive screen-space composite onto letterboxed viewport
-        ctx.begin_default_pass(PassAction::Nothing);
+        // 4. Additive screen-space composite onto target pass
+        ctx.begin_pass(render_pass, PassAction::Nothing);
         ctx.apply_viewport(viewport.0, viewport.1, viewport.2, viewport.3);
-        ctx.apply_pipeline(&self.composite_pipeline);
+        let comp_pipe = if render_pass.is_some() {
+            &self.fbo_composite_pipeline
+        } else {
+            &self.composite_pipeline
+        };
+        ctx.apply_pipeline(comp_pipe);
         ctx.apply_bindings(&self.composite_bindings);
         ctx.apply_uniforms(UniformsSource::table(&ParamsUniforms {
             u_params: [intensity, 0.0, 0.0, 0.0],

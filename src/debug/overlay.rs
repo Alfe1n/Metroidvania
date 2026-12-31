@@ -13,6 +13,8 @@ pub struct DebugOverlay {
     pub bloom_intensity: f32,
     pub enable_volumetric: bool,
     pub volumetric_intensity: f32,
+    pub grade_preset: u8, // 0 Auto (Biome), 1 Silksong Moss, 2 Crimson Citadel, 3 Abyssal Nocturne, 4 Warm Relic, 5 OFF
+    pub grade_intensity: f32,
     pub pbr_debug_mode: u8, // 0 Final PBR, 1 Albedo, 2 Normal Map, 3 ORM
     active_slider: Option<usize>,
 }
@@ -29,6 +31,8 @@ impl Default for DebugOverlay {
             bloom_intensity: 0.95,
             enable_volumetric: true,
             volumetric_intensity: 1.0,
+            grade_preset: 0,
+            grade_intensity: 1.0,
             pbr_debug_mode: 0,
             active_slider: None,
         }
@@ -82,39 +86,39 @@ impl DebugOverlay {
         }
 
         let px = 16.0;
-        let py = 96.0;
+        let py = 88.0;
         let pw = 340.0;
-        let ph = 508.0;
+        let ph = 536.0;
 
         draw_rectangle(px, py, pw, ph, Color::new(0.05, 0.06, 0.10, 0.92));
         draw_rectangle_lines(px, py, pw, ph, 1.5, Color::new(0.82, 0.25, 0.36, 0.85));
 
-        draw_text("SILK-WASM DEBUG TUNER (F1/`)", px + 14.0, py + 22.0, 17.0, Color::new(0.98, 0.94, 0.92, 1.0));
-        draw_line(px + 12.0, py + 28.0, px + pw - 12.0, py + 28.0, 1.0, Color::new(0.35, 0.38, 0.48, 0.8));
+        draw_text("SILK-WASM DEBUG TUNER (F1/`)", px + 14.0, py + 21.0, 17.0, Color::new(0.98, 0.94, 0.92, 1.0));
+        draw_line(px + 12.0, py + 27.0, px + pw - 12.0, py + 27.0, 1.0, Color::new(0.35, 0.38, 0.48, 0.8));
 
         // Live telemetry
-        let t_y = py + 44.0;
+        let t_y = py + 42.0;
         let tele = format!("FPS: {}   Hitstop ticks: {}   AirDash: {}", fps, hitstop_ticks, player.air_dash_available);
         draw_text(&tele, px + 14.0, t_y, 14.0, Color::new(0.74, 0.86, 0.98, 1.0));
         let states = format!("Loco: {}   Action: {}", player.locomotion.label(), player.action.label());
-        draw_text(&states, px + 14.0, t_y + 15.0, 14.0, Color::new(0.94, 0.78, 0.84, 1.0));
+        draw_text(&states, px + 14.0, t_y + 14.5, 14.0, Color::new(0.94, 0.78, 0.84, 1.0));
         let vel = format!(
             "Pos: ({:.0}, {:.0})   Vel: ({:.0}, {:.0})",
             player.aabb.x, player.aabb.y, player.vx, player.vy
         );
-        draw_text(&vel, px + 14.0, t_y + 30.0, 14.0, Color::new(0.82, 0.84, 0.90, 1.0));
+        draw_text(&vel, px + 14.0, t_y + 29.0, 14.0, Color::new(0.82, 0.84, 0.90, 1.0));
         let gp_txt = if gamepad_connected { "Gamepad: ON" } else { "Gamepad: OFF" };
         let gp_col = if gamepad_connected {
             Color::new(0.55, 0.95, 0.72, 1.0)
         } else {
             Color::new(0.68, 0.70, 0.78, 0.9)
         };
-        draw_text(gp_txt, px + 14.0, t_y + 45.0, 14.0, gp_col);
+        draw_text(gp_txt, px + 14.0, t_y + 43.5, 14.0, gp_col);
         let inst_txt = format!(
             "GPU: {}f+{}s+{}p+{}w (4 draws)",
             gpu_instances.0, gpu_instances.1, gpu_instances.2, gpu_instances.3
         );
-        draw_text(&inst_txt, px + 14.0, t_y + 60.0, 13.0, Color::new(0.58, 0.92, 0.72, 0.95));
+        draw_text(&inst_txt, px + 14.0, t_y + 58.0, 13.0, Color::new(0.58, 0.92, 0.72, 0.95));
 
         // Mouse state for sliders
         let (mx, my) = mouse_position();
@@ -124,7 +128,7 @@ impl DebugOverlay {
             self.active_slider = None;
         }
 
-        let mut sy = py + 124.0;
+        let mut sy = py + 118.0;
         let mut draw_slider = |idx: usize, label: &str, val: &mut f32, min: f32, max: f32| {
             let track_x = px + 14.0;
             let track_y = sy + 9.0;
@@ -133,8 +137,8 @@ impl DebugOverlay {
 
             let hit = mx >= track_x - 4.0
                 && mx <= track_x + track_w + 4.0
-                && my >= track_y - 7.0
-                && my <= track_y + track_h + 7.0;
+                && my >= track_y - 6.0
+                && my <= track_y + track_h + 6.0;
             if pressed && hit {
                 self.active_slider = Some(idx);
             }
@@ -154,7 +158,7 @@ impl DebugOverlay {
                 Color::new(0.88, 0.24, 0.38, 1.0),
             );
             draw_circle(track_x + track_w * norm, track_y + track_h * 0.5, 5.5, WHITE);
-            sy += 29.0;
+            sy += 27.0;
         };
 
         draw_slider(0, "Gravity Fall", &mut tuning.gravity_fall, 1200.0, 4200.0);
@@ -169,6 +173,9 @@ impl DebugOverlay {
         let mut vol_pct = self.volumetric_intensity * 100.0;
         draw_slider(7, "Volumetric %", &mut vol_pct, 0.0, 200.0);
         self.volumetric_intensity = vol_pct * 0.01;
+        let mut grade_pct = self.grade_intensity * 100.0;
+        draw_slider(8, "Grade %", &mut grade_pct, 0.0, 150.0);
+        self.grade_intensity = grade_pct * 0.01;
 
         sy += 4.0;
         // 2-column x 3-row toggle grid
@@ -187,7 +194,7 @@ impl DebugOverlay {
             let col = (i % 2) as f32;
             let row = (i / 2) as f32;
             let tx = px + 14.0 + col * (cw + col_gap);
-            let ty = sy + row * 26.0;
+            let ty = sy + row * 25.0;
             let hover = mx >= tx && mx <= tx + cw && my >= ty && my <= ty + bh_tog;
             if pressed && hover {
                 *flag = !*flag;
@@ -204,12 +211,42 @@ impl DebugOverlay {
             let mark = if *flag { "[ON] " } else { "[OFF]" };
             draw_text(&format!("{mark} {label}"), tx + 8.0, ty + 15.0, 13.0, WHITE);
         }
-        sy += 3.0 * 26.0 + 2.0;
+        sy += 3.0 * 25.0 + 2.0;
 
-        // PBR Channel Inspector cycle button
         let bx = px + 14.0;
         let bw = pw - 28.0;
-        let bh = 24.0;
+        let bh = 23.0;
+
+        // Color Grading Preset cycle button (persists when F1 closes)
+        let hover_grade = mx >= bx && mx <= bx + bw && my >= sy && my <= sy + bh;
+        if pressed && hover_grade {
+            self.grade_preset = (self.grade_preset + 1) % 6;
+        }
+        let grade_label = match self.grade_preset {
+            0 => "Grade: Auto (Biome)",
+            1 => "Grade: Silksong Moss",
+            2 => "Grade: Crimson Citadel",
+            3 => "Grade: Abyssal Nocturne",
+            4 => "Grade: Warm Relic",
+            _ => "Grade: OFF",
+        };
+        let grade_bg = if self.grade_preset == 5 {
+            if hover_grade {
+                Color::new(0.22, 0.24, 0.32, 0.92)
+            } else {
+                Color::new(0.13, 0.15, 0.22, 0.92)
+            }
+        } else if hover_grade {
+            Color::new(0.20, 0.42, 0.36, 0.95)
+        } else {
+            Color::new(0.14, 0.34, 0.28, 0.92)
+        };
+        draw_rectangle(bx, sy, bw, bh, grade_bg);
+        draw_rectangle_lines(bx, sy, bw, bh, 1.0, Color::new(0.68, 0.78, 0.50, 0.85));
+        draw_text(grade_label, bx + 10.0, sy + 16.0, 14.0, WHITE);
+        sy += 27.0;
+
+        // PBR Channel Inspector cycle button
         let hover_pbr = mx >= bx && mx <= bx + bw && my >= sy && my <= sy + bh;
         if pressed && hover_pbr {
             self.pbr_debug_mode = (self.pbr_debug_mode + 1) % 4;
@@ -229,8 +266,8 @@ impl DebugOverlay {
         };
         draw_rectangle(bx, sy, bw, bh, pbr_bg);
         draw_rectangle_lines(bx, sy, bw, bh, 1.0, Color::new(0.45, 0.62, 0.85, 0.85));
-        draw_text(pbr_label, bx + 10.0, sy + 17.0, 14.0, WHITE);
-        sy += 29.0;
+        draw_text(pbr_label, bx + 10.0, sy + 16.0, 14.0, WHITE);
+        sy += 27.0;
 
         // Reset defaults button
         let hover = mx >= bx && mx <= bx + bw && my >= sy && my <= sy + bh;
@@ -244,6 +281,6 @@ impl DebugOverlay {
         };
         draw_rectangle(bx, sy, bw, bh, bg);
         draw_rectangle_lines(bx, sy, bw, bh, 1.0, Color::new(0.60, 0.62, 0.72, 0.9));
-        draw_text("Reset Tuning Defaults", bx + 72.0, sy + 17.0, 14.0, WHITE);
+        draw_text("Reset Tuning Defaults", bx + 72.0, sy + 16.0, 14.0, WHITE);
     }
 }
