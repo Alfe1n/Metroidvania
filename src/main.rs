@@ -35,7 +35,7 @@ use render::world::{
 };
 use ui::hud::{draw_silksong_hud, CavernMinimap, TitleCard};
 use vfx::particles::ParticleSystem;
-use vfx::slash::draw_slash_arc;
+use vfx::slash::{draw_slash_arc, CombatLight};
 use vfx::verlet::VerletCape;
 
 fn window_conf() -> Conf {
@@ -112,6 +112,8 @@ async fn main() {
     let mut events = Vec::with_capacity(16);
     let mut dash_ghost_timer = 0.0f32;
     let mut time_sec = 0.0f32;
+    let mut combat_light = CombatLight::default();
+    let mut hit_screen_flash = 0.0f32;
 
     loop {
         let frame_dt = get_frame_time();
@@ -169,7 +171,8 @@ async fn main() {
                 e.update_sim(FIXED_DT, &grid);
             }
 
-            // Process gameplay events into audio, VFX, camera shake, and cape impulses
+            // Process gameplay events into audio, VFX, camera shake, combat lights, and cape impulses
+            let mut kill_hit = false;
             for ev in events.drain(..) {
                 match ev {
                     PlayerEvent::Jumped => {
@@ -219,42 +222,66 @@ async fn main() {
                         };
                         particles.spawn_dust(wx, player.aabb.bottom() - 4.0, 1, 30.0);
                     }
-                    PlayerEvent::Slashed { .. } => {
+                    PlayerEvent::Slashed { dir } => {
                         audio.play_slash();
+                        let (ox, oy) = match dir {
+                            SlashDir::Right => (44.0, 0.0),
+                            SlashDir::Left => (-44.0, 0.0),
+                            SlashDir::Up => (0.0, -44.0),
+                            SlashDir::Down => (0.0, 44.0),
+                        };
+                        let px = player.aabb.center_x();
+                        let py = player.aabb.center_y();
+                        particles.spawn_slash_strands(px + ox * 0.7, py + oy * 0.7, dir);
+                        combat_light.trigger(px + ox, py + oy, [1.0, 0.94, 0.88], 4.6, 260.0, 0.14);
                     }
                     PlayerEvent::HitEnemy { x, y, dir, killed } => {
                         audio.play_hit();
+                        if killed {
+                            kill_hit = true;
+                        }
                         let shake_vec = match dir {
                             SlashDir::Left => vec2(-1.0, 0.0),
                             SlashDir::Right => vec2(1.0, 0.0),
                             SlashDir::Up => vec2(0.0, -1.0),
                             SlashDir::Down => vec2(0.0, 1.0),
                         };
-                        camera.add_shake(if killed { 0.65 } else { 0.42 }, shake_vec);
-                        particles.spawn_hit_sparks(
+                        camera.add_shake(if killed { 0.72 } else { 0.46 }, shake_vec);
+                        particles.spawn_white_hit_impact(x, y, dir, killed);
+                        combat_light.trigger(
                             x,
                             y,
-                            if killed { 16 } else { 10 },
-                            Color::new(1.0, 0.92, 0.80, 1.0),
+                            [1.0, 0.99, 0.96],
+                            if killed { 13.0 } else { 9.5 },
+                            if killed { 440.0 } else { 360.0 },
+                            if killed { 0.26 } else { 0.18 },
                         );
-                        particles.spawn_ring(x, y, 8.0, Color::new(1.0, 0.42, 0.52, 0.9));
+                        hit_screen_flash = hit_screen_flash.max(if killed { 0.15 } else { 0.08 });
                     }
                     PlayerEvent::Pogoed { x, y, is_spike } => {
                         audio.play_pogo();
                         camera.add_shake(0.38, vec2(0.0, 1.0));
-                        let tint = if is_spike {
-                            Color::new(0.95, 0.96, 1.0, 1.0)
-                        } else {
-                            Color::new(1.0, 0.78, 0.45, 1.0)
-                        };
-                        particles.spawn_hit_sparks(x, y, 12, tint);
-                        particles.spawn_ring(x, y, 10.0, tint);
+                        particles.spawn_pogo_white_hit(x, y, is_spike);
+                        combat_light.trigger(
+                            x,
+                            y,
+                            if is_spike {
+                                [0.96, 0.98, 1.0]
+                            } else {
+                                [1.0, 0.90, 0.65]
+                            },
+                            8.5,
+                            340.0,
+                            0.17,
+                        );
+                        hit_screen_flash = hit_screen_flash.max(0.07);
                         cape.impulse(vec2(0.0, 380.0));
                     }
                     PlayerEvent::Hurt { x, y } => {
                         audio.play_hurt();
                         camera.add_shake(0.75, vec2(0.0, -1.0));
                         particles.spawn_hit_sparks(x, y, 14, Color::new(1.0, 0.25, 0.35, 1.0));
+                        combat_light.trigger(x, y, [1.0, 0.22, 0.30], 6.5, 300.0, 0.22);
                         cape.reset(
                             vec2(player.aabb.center_x(), player.aabb.y + 15.0),
                             player.facing,
@@ -265,6 +292,7 @@ async fn main() {
                         camera.add_shake(0.18, vec2(0.0, -1.0));
                         particles.spawn_hit_sparks(x, y, 16, Color::new(1.0, 0.98, 0.90, 1.0));
                         particles.spawn_ring(x, y, 14.0, Color::new(1.0, 0.96, 0.88, 0.95));
+                        combat_light.trigger(x, y, [1.0, 0.98, 0.92], 9.0, 380.0, 0.32);
                     }
                     PlayerEvent::FullDeathRespawn => {
                         for e in &mut enemies {
@@ -291,7 +319,11 @@ async fn main() {
             }
 
             if hitstop {
-                clock.trigger_hitstop(tuning.hitstop_ms);
+                clock.trigger_hitstop(if kill_hit {
+                    tuning.hitstop_ms * 1.45
+                } else {
+                    tuning.hitstop_ms
+                });
             }
 
             if matches!(player.locomotion, LocomotionState::Dash { .. }) {
@@ -337,7 +369,13 @@ async fn main() {
                 player.facing,
             );
         }
-        particles.update(frame_dt);
+        combat_light.update(frame_dt, clock.in_hitstop());
+        hit_screen_flash = (hit_screen_flash - frame_dt * 12.0).max(0.0);
+        particles.update(if clock.in_hitstop() {
+            frame_dt * 0.22
+        } else {
+            frame_dt
+        });
         camera.update_follow(
             frame_dt,
             player.aabb.center_x(),
@@ -363,13 +401,15 @@ async fn main() {
         set_camera(&rt_cam);
         clear_background(Color::new(0.015, 0.025, 0.030, 1.0));
 
-        // Pack 5 dynamic PBR lights: Hero (slot 0) + 4 nearest Silken Bell-Lanterns (slots 1..4)
+        // Pack 5 dynamic PBR lights: Hero (slot 0) + 4 nearest Silken Bell-Lanterns (or active CombatLight in slot 4)
         let mut light_pos = [[0.0f32; 4]; 5];
         let mut light_col = [[0.0f32; 4]; 5];
         let hero_boost = if player.bind_flash_timer > 0.0 {
-            2.4
+            2.7
         } else if matches!(player.action, ActionState::SlashActive { .. }) {
-            1.7
+            1.85
+        } else if matches!(player.locomotion, LocomotionState::Dash { .. }) {
+            1.4
         } else {
             1.0
         };
@@ -393,6 +433,11 @@ async fn main() {
             light_pos[slot] = [e.aabb.center_x(), e.aabb.center_y(), 74.0, 320.0];
             light_col[slot] = [1.0, 0.68, 0.34, 3.6 * pulse];
         }
+        // Active slash / white-hit / kill / pogo / bind combat flash overrides slot 4 for PBR + Volumetric scattering
+        if let Some((c_pos, c_col)) = combat_light.active_light() {
+            light_pos[4] = c_pos;
+            light_col[4] = c_col;
+        }
 
         draw_parallax_backdrop(&camera, world_w, world_h, time_sec, &textures);
         instanced.draw_spores(rt_pass, rt_mvp, rt_vp, time_sec, world_w, world_h);
@@ -415,10 +460,11 @@ async fn main() {
         draw_player(&snap, &textures);
 
         if let Some(progress) = player.slash_arc_progress() {
-            draw_slash_arc(&player.aabb, player.last_slash_dir, progress);
+            draw_slash_arc(&player.aabb, player.last_slash_dir, progress, &textures);
         }
 
         particles.draw_particles();
+        combat_light.draw_world_flare(&textures);
         instanced.draw_foliage(
             rt_pass,
             rt_mvp,
@@ -477,6 +523,15 @@ async fn main() {
 
         // Pass 3: Screen-space Post, HUD, Minimap, Title Card & Debug Overlay
         set_default_camera();
+        if hit_screen_flash > 0.002 {
+            draw_rectangle(
+                viewport.0 as f32,
+                viewport.1 as f32,
+                viewport.2 as f32,
+                viewport.3 as f32,
+                Color::new(1.0, 0.99, 0.97, hit_screen_flash),
+            );
+        }
         draw_texture_ex(
             &textures.vignette,
             0.0,

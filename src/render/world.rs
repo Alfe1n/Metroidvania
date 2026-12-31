@@ -241,22 +241,46 @@ pub fn draw_detailed_enemies(
             continue;
         }
 
-        let cx = e.aabb.center_x();
-        let cy = e.aabb.center_y();
         let flash = e.hit_flash_timer > 0.0;
+        let jolt_x = if flash {
+            (e.hit_flash_timer * 180.0).sin() * 2.5
+        } else {
+            0.0
+        };
+        let cx = e.aabb.center_x() + jolt_x;
+        let cy = e.aabb.center_y();
+        let puff = if flash { 1.12 } else { 1.0 };
+
+        if flash {
+            let fa = (e.hit_flash_timer / 0.11).clamp(0.0, 1.0) * 0.72;
+            draw_texture_ex(
+                &tex.radial_glow,
+                cx - 48.0,
+                cy - 48.0,
+                Color::new(1.0, 1.0, 1.0, fa),
+                DrawTextureParams {
+                    dest_size: Some(vec2(96.0, 96.0)),
+                    ..Default::default()
+                },
+            );
+        }
 
         match e.kind {
             EnemyKind::PogoOrb => {
                 // Taut shimmering silk suspension tether up to ceiling arch
                 draw_line(cx, 68.0, cx, cy - 17.0, 1.5, Color::new(0.92, 0.90, 0.84, 0.36));
 
-                let pulse = 1.0 + e.pulse_timer * 2.0 + (time_sec * 3.1 + e.bob_phase).sin() * 0.05;
+                let pulse = (1.0 + e.pulse_timer * 2.0 + (time_sec * 3.1 + e.bob_phase).sin() * 0.05) * puff;
                 let bloom_sz = 128.0 * pulse;
                 draw_texture_ex(
                     &tex.radial_glow,
                     cx - bloom_sz * 0.5,
                     cy - bloom_sz * 0.5,
-                    Color::new(1.0, 0.68, 0.34, 0.44),
+                    if flash {
+                        Color::new(1.0, 0.98, 0.94, 0.72)
+                    } else {
+                        Color::new(1.0, 0.68, 0.34, 0.44)
+                    },
                     DrawTextureParams {
                         dest_size: Some(vec2(bloom_sz, bloom_sz)),
                         ..Default::default()
@@ -264,11 +288,11 @@ pub fn draw_detailed_enemies(
                 );
 
                 // Ornate dark bronze bell cap & lantern rim
-                let bronze = Color::new(0.24, 0.19, 0.14, 1.0);
-                let bronze_hi = Color::new(0.62, 0.49, 0.32, 1.0);
-                draw_ellipse(cx, cy - 13.0, 13.0, 6.0, 0.0, bronze);
-                draw_line(cx - 12.0, cy - 12.0, cx + 12.0, cy - 12.0, 2.0, bronze_hi);
-                draw_circle(cx, cy - 19.0, 3.5, bronze_hi);
+                let bronze = if flash { WHITE } else { Color::new(0.24, 0.19, 0.14, 1.0) };
+                let bronze_hi = if flash { WHITE } else { Color::new(0.62, 0.49, 0.32, 1.0) };
+                draw_ellipse(cx, cy - 13.0, 13.0 * puff, 6.0 * puff, 0.0, bronze);
+                draw_line(cx - 12.0 * puff, cy - 12.0, cx + 12.0 * puff, cy - 12.0, 2.0, bronze_hi);
+                draw_circle(cx, cy - 19.0, 3.5 * puff, bronze_hi);
 
                 // Luminous amber lantern core
                 let core_r = 13.0 * pulse;
@@ -287,9 +311,9 @@ pub fn draw_detailed_enemies(
                 draw_circle_lines(cx, cy, core_r + 2.5, 1.8, bronze_hi);
                 // Bottom bell finial
                 draw_triangle(
-                    vec2(cx - 4.0, cy + core_r + 1.0),
-                    vec2(cx + 4.0, cy + core_r + 1.0),
-                    vec2(cx, cy + core_r + 8.0),
+                    vec2(cx - 4.0 * puff, cy + core_r + 1.0),
+                    vec2(cx + 4.0 * puff, cy + core_r + 1.0),
+                    vec2(cx, cy + core_r + 8.0 * puff),
                     bronze_hi,
                 );
             }
@@ -298,7 +322,7 @@ pub fn draw_detailed_enemies(
                 draw_ellipse(
                     cx,
                     e.aabb.bottom() + 1.0,
-                    e.aabb.w * 0.56,
+                    e.aabb.w * 0.56 * puff,
                     4.0,
                     0.0,
                     Color::new(0.0, 0.0, 0.0, 0.48),
@@ -336,16 +360,16 @@ pub fn draw_detailed_enemies(
                 }
 
                 // Multi-plate armored shell
-                draw_ellipse(cx, cy + 2.0, e.aabb.w * 0.54, e.aabb.h * 0.54, 0.0, shell_dark);
-                draw_ellipse(cx - 2.0, cy - 1.0, e.aabb.w * 0.46, e.aabb.h * 0.38, 0.0, shell_mid);
+                draw_ellipse(cx, cy + 2.0, e.aabb.w * 0.54 * puff, e.aabb.h * 0.54 * puff, 0.0, shell_dark);
+                draw_ellipse(cx - 2.0, cy - 1.0, e.aabb.w * 0.46 * puff, e.aabb.h * 0.38 * puff, 0.0, shell_mid);
                 // Specular ridge & shell plate seam lines
                 draw_line(cx - 10.0, cy - 7.0, cx + 8.0, cy - 7.0, 2.0, shell_spec);
                 draw_line(cx - 4.0, cy - 10.0, cx - 4.0, cy + 9.0, 1.4, shell_dark);
                 draw_line(cx + 5.0, cy - 9.0, cx + 5.0, cy + 9.0, 1.4, shell_dark);
 
                 // Moss tufts growing along carapace
-                draw_circle(cx - 6.0, cy - 9.0, 4.0, moss_tuft);
-                draw_circle(cx + 2.0, cy - 10.0, 3.2, moss_tuft);
+                draw_circle(cx - 6.0, cy - 9.0, 4.0 * puff, moss_tuft);
+                draw_circle(cx + 2.0, cy - 10.0, 3.2 * puff, moss_tuft);
 
                 // Glowing amber eyes & forward mandibles
                 if !flash {
@@ -394,7 +418,11 @@ pub fn draw_detailed_enemies(
                     &tex.radial_glow,
                     cx - 32.0,
                     cy - 32.0,
-                    Color::new(0.68, 0.94, 0.62, 0.22),
+                    if flash {
+                        Color::new(1.0, 1.0, 1.0, 0.65)
+                    } else {
+                        Color::new(0.68, 0.94, 0.62, 0.22)
+                    },
                     DrawTextureParams {
                         dest_size: Some(vec2(64.0, 64.0)),
                         ..Default::default()
@@ -409,16 +437,16 @@ pub fn draw_detailed_enemies(
                 draw_ellipse(
                     cx - f * 4.0,
                     cy - 10.0 + flap * 4.0,
-                    12.0,
-                    5.5,
+                    12.0 * puff,
+                    5.5 * puff,
                     -0.35 * f,
                     wing_col,
                 );
                 draw_ellipse(
                     cx - f * 9.0,
                     cy - 7.0 - flap * 3.0,
-                    9.0,
-                    4.0,
+                    9.0 * puff,
+                    4.0 * puff,
                     -0.55 * f,
                     wing_col,
                 );
@@ -434,14 +462,14 @@ pub fn draw_detailed_enemies(
                 } else {
                     Color::new(0.86, 0.62, 0.24, 1.0)
                 };
-                draw_ellipse(cx - f * 5.0, cy + 2.0, 11.0, 7.0, 0.2 * f, body_dark);
+                draw_ellipse(cx - f * 5.0, cy + 2.0, 11.0 * puff, 7.0 * puff, 0.2 * f, body_dark);
                 draw_line(cx - f * 6.0, cy - 4.0, cx - f * 6.0, cy + 8.0, 2.2, amber);
-                draw_ellipse(cx + f * 6.0, cy, 8.5, 7.5, 0.0, body_dark);
+                draw_ellipse(cx + f * 6.0, cy, 8.5 * puff, 7.5 * puff, 0.0, body_dark);
                 // Stinger
                 draw_triangle(
-                    vec2(cx - f * 13.0, cy + 1.0),
-                    vec2(cx - f * 13.0, cy + 5.0),
-                    vec2(cx - f * 21.0, cy + 6.0),
+                    vec2(cx - f * 13.0 * puff, cy + 1.0),
+                    vec2(cx - f * 13.0 * puff, cy + 5.0),
+                    vec2(cx - f * 21.0 * puff, cy + 6.0),
                     amber,
                 );
                 // Glowing emerald-gold eye

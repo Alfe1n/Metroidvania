@@ -228,28 +228,48 @@ pub fn draw_player(snap: &PlayerVisualSnapshot, tex: &GameTextures) {
         );
     }
 
-    // Gleaming metallic Needle with looped hilt
-    let needle_base = shoulder + vec2(-f * 5.0, 4.0);
-    let needle_tip = shoulder + vec2(f * 28.0, -3.5 + bob * 0.3);
+    // Gleaming metallic Needle with dynamic slash lunge & looped hilt
+    let (needle_base, needle_tip, is_slashing) = if let Some(p) = snap.slash_progress {
+        let p = p.clamp(0.0, 1.0);
+        let reach = 42.0 * (1.0 - p * 0.28);
+        let swing_offset = (0.5 - p) * 0.55;
+        let ang = match snap.slash_dir {
+            SlashDir::Right => swing_offset,
+            SlashDir::Left => std::f32::consts::PI - swing_offset,
+            SlashDir::Up => -std::f32::consts::FRAC_PI_2 + swing_offset * f,
+            SlashDir::Down => std::f32::consts::FRAC_PI_2 - swing_offset * f,
+        };
+        let d = vec2(ang.cos(), ang.sin());
+        let base = shoulder - d * 4.0;
+        (base, base + d * reach, true)
+    } else {
+        let base = shoulder + vec2(-f * 5.0, 4.0);
+        (base, shoulder + vec2(f * 28.0, -3.5 + bob * 0.3), false)
+    };
     draw_line(
         needle_base.x,
         needle_base.y,
         needle_tip.x,
         needle_tip.y,
-        2.6,
-        Color::new(0.72, 0.78, 0.86, alpha * 0.95),
+        if is_slashing { 3.2 } else { 2.6 },
+        if is_slashing {
+            Color::new(1.0, 0.99, 0.98, alpha)
+        } else {
+            Color::new(0.72, 0.78, 0.86, alpha * 0.95)
+        },
     );
     draw_line(
         needle_base.x,
         needle_base.y - 0.7,
         needle_tip.x,
         needle_tip.y - 0.7,
-        1.1,
-        Color::new(0.98, 0.99, 1.0, alpha * 0.95),
+        if is_slashing { 1.6 } else { 1.1 },
+        Color::new(1.0, 1.0, 1.0, alpha),
     );
+    let n_dir = (needle_tip - needle_base).normalize_or_zero();
     draw_circle_lines(
-        needle_base.x - f * 2.5,
-        needle_base.y + 0.5,
+        needle_base.x - n_dir.x * 2.5,
+        needle_base.y - n_dir.y * 2.5,
         2.8,
         1.3,
         Color::new(0.88, 0.90, 0.94, alpha * 0.9),

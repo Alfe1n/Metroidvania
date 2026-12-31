@@ -1,4 +1,8 @@
+use std::f32::consts::{PI, TAU};
+
 use macroquad::prelude::*;
+
+use crate::player::fsm::SlashDir;
 
 #[derive(Debug, Clone)]
 struct Particle {
@@ -16,6 +20,18 @@ enum ParticleKind {
     Dust,
     Spark,
     Ring,
+    SilkStrand {
+        angle: f32,
+        spin: f32,
+        wave_phase: f32,
+        curl: f32,
+    },
+    ImpactSlash {
+        angle: f32,
+        half_len: f32,
+        thickness: f32,
+    },
+    WhiteFlash,
 }
 
 #[derive(Debug, Clone)]
@@ -37,7 +53,7 @@ pub struct ParticleSystem {
 impl ParticleSystem {
     pub fn new() -> Self {
         Self {
-            particles: Vec::with_capacity(256),
+            particles: Vec::with_capacity(384),
             ghosts: Vec::with_capacity(24),
             seed: 0xA3C5_9AC3,
         }
@@ -73,7 +89,7 @@ impl ParticleSystem {
 
     pub fn spawn_hit_sparks(&mut self, x: f32, y: f32, count: usize, tint: Color) {
         for _ in 0..count {
-            let ang = self.rand_range(0.0, std::f32::consts::TAU);
+            let ang = self.rand_range(0.0, TAU);
             let spd = self.rand_range(160.0, 520.0);
             let size = self.rand_range(10.0, 22.0);
             let life = self.rand_range(0.14, 0.28);
@@ -99,6 +115,235 @@ impl ParticleSystem {
             color,
             kind: ParticleKind::Ring,
         });
+    }
+
+    /// Spawns 6 fluttering torn silk strands ripping off along the slash arc tangent.
+    pub fn spawn_slash_strands(&mut self, x: f32, y: f32, dir: SlashDir) {
+        let base_ang = match dir {
+            SlashDir::Right => 0.0,
+            SlashDir::Left => PI,
+            SlashDir::Up => -PI * 0.5,
+            SlashDir::Down => PI * 0.5,
+        };
+        for i in 0..6 {
+            let ang = base_ang + self.rand_range(-0.95, 0.95);
+            let spd = self.rand_range(150.0, 320.0);
+            let len = self.rand_range(18.0, 34.0);
+            let life = self.rand_range(0.24, 0.44);
+            let spin = self.rand_range(-4.8, 4.8);
+            let wave_phase = self.rand_range(0.0, TAU);
+            let curl = self.rand_range(4.0, 9.5);
+            let color = if i % 2 == 0 {
+                Color::new(1.0, 0.98, 0.95, 0.92)
+            } else {
+                Color::new(1.0, 0.56, 0.68, 0.85)
+            };
+            let ox = self.rand_range(-12.0, 12.0);
+            let oy = self.rand_range(-12.0, 12.0);
+            self.particles.push(Particle {
+                pos: vec2(x + ox, y + oy),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd),
+                size: len,
+                life,
+                max_life: life,
+                color,
+                kind: ParticleKind::SilkStrand {
+                    angle: ang,
+                    spin,
+                    wave_phase,
+                    curl,
+                },
+            });
+        }
+    }
+
+    /// Blinding pure-white impact cross-slash, shockwave ring, directional sparks, and torn silk threads.
+    pub fn spawn_white_hit_impact(&mut self, x: f32, y: f32, dir: SlashDir, killed: bool) {
+        let base_ang = match dir {
+            SlashDir::Right => 0.0,
+            SlashDir::Left => PI,
+            SlashDir::Up => -PI * 0.5,
+            SlashDir::Down => PI * 0.5,
+        };
+        let tilt = self.rand_range(-0.18, 0.18);
+        let main_len = if killed {
+            self.rand_range(86.0, 115.0)
+        } else {
+            self.rand_range(54.0, 78.0)
+        };
+        let cross_len = self.rand_range(26.0, 42.0);
+
+        // Primary pure-white razor diamond cut
+        self.particles.push(Particle {
+            pos: vec2(x, y),
+            vel: Vec2::ZERO,
+            size: main_len,
+            life: if killed { 0.22 } else { 0.17 },
+            max_life: if killed { 0.22 } else { 0.17 },
+            color: WHITE,
+            kind: ParticleKind::ImpactSlash {
+                angle: base_ang + tilt,
+                half_len: main_len,
+                thickness: if killed { 15.0 } else { 11.5 },
+            },
+        });
+        // Crisp perpendicular secondary glint
+        self.particles.push(Particle {
+            pos: vec2(x, y),
+            vel: Vec2::ZERO,
+            size: cross_len,
+            life: 0.14,
+            max_life: 0.14,
+            color: Color::new(1.0, 0.98, 0.95, 0.95),
+            kind: ParticleKind::ImpactSlash {
+                angle: base_ang + tilt + PI * 0.5,
+                half_len: cross_len,
+                thickness: 7.5,
+            },
+        });
+        // Blinding white core burst
+        self.particles.push(Particle {
+            pos: vec2(x, y),
+            vel: Vec2::ZERO,
+            size: if killed { 36.0 } else { 26.0 },
+            life: 0.13,
+            max_life: 0.13,
+            color: WHITE,
+            kind: ParticleKind::WhiteFlash,
+        });
+        // Pure-white shockwave ring(s)
+        self.spawn_ring(x, y, if killed { 14.0 } else { 10.0 }, WHITE);
+        if killed {
+            self.spawn_ring(x, y, 26.0, Color::new(1.0, 0.78, 0.84, 0.92));
+        }
+
+        // Directional white-hot velocity sparks tearing through the enemy
+        let spark_count = if killed { 18 } else { 10 };
+        for _ in 0..spark_count {
+            let ang = base_ang + self.rand_range(-0.85, 0.85);
+            let spd = self.rand_range(260.0, if killed { 720.0 } else { 580.0 });
+            let size = self.rand_range(12.0, 26.0);
+            let life = self.rand_range(0.15, 0.30);
+            let is_white = self.rand01() < 0.72;
+            self.particles.push(Particle {
+                pos: vec2(x, y),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd),
+                size,
+                life,
+                max_life: life,
+                color: if is_white {
+                    WHITE
+                } else {
+                    Color::new(1.0, 0.84, 0.65, 1.0)
+                },
+                kind: ParticleKind::Spark,
+            });
+        }
+
+        // Floating torn silk strands ripping away from impact
+        let strand_count = if killed { 13 } else { 7 };
+        for i in 0..strand_count {
+            let ang = base_ang + self.rand_range(-1.4, 1.4);
+            let spd = self.rand_range(180.0, if killed { 460.0 } else { 360.0 });
+            let len = self.rand_range(20.0, 40.0);
+            let life = self.rand_range(0.28, 0.56);
+            let spin = self.rand_range(-5.5, 5.5);
+            let wave_phase = self.rand_range(0.0, TAU);
+            let curl = self.rand_range(5.0, 11.5);
+            let color = if i % 3 == 0 {
+                Color::new(1.0, 0.52, 0.66, 0.92)
+            } else {
+                Color::new(1.0, 0.99, 0.96, 0.96)
+            };
+            self.particles.push(Particle {
+                pos: vec2(x, y),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd),
+                size: len,
+                life,
+                max_life: life,
+                color,
+                kind: ParticleKind::SilkStrand {
+                    angle: ang,
+                    spin,
+                    wave_phase,
+                    curl,
+                },
+            });
+        }
+    }
+
+    /// Crisp horizontal white impact cut + upward sparks + torn silk strands for pogos.
+    pub fn spawn_pogo_white_hit(&mut self, x: f32, y: f32, is_spike: bool) {
+        let tint = if is_spike {
+            Color::new(0.95, 0.98, 1.0, 1.0)
+        } else {
+            Color::new(1.0, 0.86, 0.55, 1.0)
+        };
+        let horiz_len = self.rand_range(52.0, 72.0);
+        let horiz_ang = self.rand_range(-0.12, 0.12);
+        self.particles.push(Particle {
+            pos: vec2(x, y),
+            vel: Vec2::ZERO,
+            size: horiz_len,
+            life: 0.16,
+            max_life: 0.16,
+            color: WHITE,
+            kind: ParticleKind::ImpactSlash {
+                angle: horiz_ang,
+                half_len: horiz_len,
+                thickness: 10.5,
+            },
+        });
+        self.particles.push(Particle {
+            pos: vec2(x, y),
+            vel: Vec2::ZERO,
+            size: 24.0,
+            life: 0.12,
+            max_life: 0.12,
+            color: WHITE,
+            kind: ParticleKind::WhiteFlash,
+        });
+        self.spawn_ring(x, y, 10.0, tint);
+
+        for _ in 0..10 {
+            let ang = -PI * 0.5 + self.rand_range(-1.25, 1.25);
+            let spd = self.rand_range(220.0, 520.0);
+            let size = self.rand_range(11.0, 22.0);
+            let life = self.rand_range(0.14, 0.28);
+            self.particles.push(Particle {
+                pos: vec2(x, y),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd),
+                size,
+                life,
+                max_life: life,
+                color: tint,
+                kind: ParticleKind::Spark,
+            });
+        }
+        for i in 0..5 {
+            let ang = -PI * 0.5 + self.rand_range(-1.45, 1.45);
+            let spd = self.rand_range(160.0, 310.0);
+            let len = self.rand_range(18.0, 32.0);
+            let life = self.rand_range(0.24, 0.48);
+            let spin = self.rand_range(-5.0, 5.0);
+            let wave_phase = self.rand_range(0.0, TAU);
+            let curl = self.rand_range(4.5, 9.5);
+            let color = if i % 2 == 0 { WHITE } else { tint };
+            self.particles.push(Particle {
+                pos: vec2(x, y),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd),
+                size: len,
+                life,
+                max_life: life,
+                color,
+                kind: ParticleKind::SilkStrand {
+                    angle: ang,
+                    spin,
+                    wave_phase,
+                    curl,
+                },
+            });
+        }
     }
 
     pub fn spawn_water_splash(&mut self, x: f32, y: f32, count: usize) {
@@ -136,7 +381,7 @@ impl ParticleSystem {
         for p in &mut self.particles {
             p.life -= dt;
             p.pos += p.vel * dt;
-            match p.kind {
+            match &mut p.kind {
                 ParticleKind::Dust => {
                     p.vel *= (1.0 - 5.5 * dt).max(0.0);
                     p.size += dt * 7.0;
@@ -147,6 +392,19 @@ impl ParticleSystem {
                 ParticleKind::Ring => {
                     p.size += dt * 210.0;
                 }
+                ParticleKind::SilkStrand {
+                    angle,
+                    spin,
+                    wave_phase,
+                    ..
+                } => {
+                    p.vel *= (1.0 - 6.2 * dt).max(0.0);
+                    p.vel.y += 28.0 * dt;
+                    *angle += *spin * dt;
+                    *wave_phase += dt * 14.0;
+                }
+                ParticleKind::ImpactSlash { .. } => {}
+                ParticleKind::WhiteFlash => {}
             }
         }
         self.particles.retain(|p| p.life > 0.0);
@@ -187,7 +445,75 @@ impl ParticleSystem {
                 ParticleKind::Ring => {
                     draw_circle_lines(p.pos.x, p.pos.y, p.size, 3.0 * t + 1.0, col);
                 }
+                ParticleKind::SilkStrand {
+                    angle,
+                    wave_phase,
+                    curl,
+                    ..
+                } => {
+                    let dir = vec2(angle.cos(), angle.sin());
+                    let perp = vec2(-dir.y, dir.x);
+                    let len = p.size * (0.55 + 0.45 * t);
+                    let w1 = wave_phase.sin() * curl * (0.4 + 0.6 * (1.0 - t));
+                    let w2 = (wave_phase + 1.6).cos() * curl * 1.15 * (0.4 + 0.6 * (1.0 - t));
+                    let p0 = p.pos - dir * (len * 0.5);
+                    let p1 = p.pos + perp * w1;
+                    let p2 = p.pos + dir * (len * 0.5) + perp * w2;
+                    let tail_col = Color::new(col.r, col.g, col.b, col.a * 0.55);
+                    draw_line(p0.x, p0.y, p1.x, p1.y, 2.1 * t + 0.45, col);
+                    draw_line(p1.x, p1.y, p2.x, p2.y, 1.3 * t + 0.3, tail_col);
+                }
+                ParticleKind::ImpactSlash {
+                    angle,
+                    half_len,
+                    thickness,
+                } => {
+                    let expand = 1.0 + (1.0 - t) * 0.38;
+                    let len = half_len * expand;
+                    let thick = thickness * t * t;
+                    let dir = vec2(angle.cos(), angle.sin());
+                    let perp = vec2(-dir.y, dir.x);
+                    let tip_a = p.pos + dir * len;
+                    let tip_b = p.pos - dir * len;
+                    let side_a = p.pos + perp * thick;
+                    let side_b = p.pos - perp * thick;
+                    let c = Color::new(p.color.r, p.color.g, p.color.b, (t * 1.25).clamp(0.0, 1.0));
+                    draw_triangle(tip_a, side_a, side_b, c);
+                    draw_triangle(tip_b, side_b, side_a, c);
+                }
+                ParticleKind::WhiteFlash => {
+                    let r = p.size * (0.45 + 0.55 * t);
+                    let c = Color::new(1.0, 1.0, 1.0, (t * t).clamp(0.0, 1.0));
+                    draw_circle(p.pos.x, p.pos.y, r, c);
+                    let ray = r * 2.1;
+                    draw_line(p.pos.x - ray, p.pos.y, p.pos.x + ray, p.pos.y, 2.5 * t + 0.5, c);
+                    draw_line(p.pos.x, p.pos.y - ray, p.pos.x, p.pos.y + ray, 2.5 * t + 0.5, c);
+                }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slash_strands_and_white_hit_spawn_and_decay_cleanly() {
+        let mut ps = ParticleSystem::new();
+        ps.spawn_slash_strands(100.0, 100.0, SlashDir::Right);
+        assert_eq!(ps.particles.len(), 6);
+
+        ps.spawn_white_hit_impact(120.0, 100.0, SlashDir::Right, true);
+        assert!(ps.particles.len() > 35, "expected rich kill impact burst");
+
+        ps.spawn_pogo_white_hit(120.0, 140.0, false);
+        assert!(ps.particles.len() > 50);
+
+        // Advance 1.0s at 60Hz -> every VFX particle must decay cleanly to 0
+        for _ in 0..60 {
+            ps.update(1.0 / 60.0);
+        }
+        assert_eq!(ps.particles.len(), 0, "expected all particles expired");
     }
 }

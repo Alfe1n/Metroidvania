@@ -17,7 +17,7 @@ pub enum PlayerEvent {
     Landed { impact_vy: f32 },
     Dashed { dir: i8 },
     WallSlideTick { wall_dir: i8 },
-    Slashed { #[allow(dead_code)] dir: SlashDir },
+    Slashed { dir: SlashDir },
     HitEnemy { x: f32, y: f32, dir: SlashDir, killed: bool },
     Pogoed { x: f32, y: f32, is_spike: bool },
     Hurt { x: f32, y: f32 },
