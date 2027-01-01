@@ -46,6 +46,7 @@ pub enum PlayerEvent {
     Skidded { x: f32, y: f32, dir: i8 },
     Dashed { dir: i8 },
     WallSlideTick { wall_dir: i8 },
+    Mantled { x: f32, y: f32, wall_dir: i8 },
     Slashed { dir: SlashDir },
     HitEnemy { x: f32, y: f32, dir: SlashDir, killed: bool },
     Pogoed { x: f32, y: f32, is_spike: bool },
@@ -106,6 +107,8 @@ pub struct Player {
     pub air_blend: f32,
     pub wall_blend: f32,
     pub dash_blend: f32,
+    pub mantle_blend: f32,
+    pub mantle_progress: f32,
     pub skid_timer: f32,
     pub skid_dust_timer: f32,
     pub breath_time: f32,
@@ -165,6 +168,8 @@ impl Player {
             air_blend: 0.0,
             wall_blend: 0.0,
             dash_blend: 0.0,
+            mantle_blend: 0.0,
+            mantle_progress: 0.0,
             skid_timer: 0.0,
             skid_dust_timer: 0.0,
             breath_time: 0.0,
@@ -209,6 +214,8 @@ impl Player {
         self.air_blend = 0.0;
         self.wall_blend = 0.0;
         self.dash_blend = 0.0;
+        self.mantle_blend = 0.0;
+        self.mantle_progress = 0.0;
         self.skid_timer = 0.0;
         self.skid_dust_timer = 0.0;
         self.breath_time = 0.0;
@@ -368,11 +375,18 @@ impl Player {
         let target_air = if self.locomotion == LocomotionState::Airborne { 1.0 } else { 0.0 };
         let target_wall = if matches!(self.locomotion, LocomotionState::WallSlide { .. }) { 1.0 } else { 0.0 };
         let target_dash = if matches!(self.locomotion, LocomotionState::Dash { .. }) { 1.0 } else { 0.0 };
+        let target_mantle = if matches!(self.locomotion, LocomotionState::LedgeMantle { .. }) {
+            1.0
+        } else {
+            self.mantle_progress = 0.0;
+            0.0
+        };
         let blend_k = (dt * 18.0).clamp(0.0, 1.0);
         self.run_blend += (target_run - self.run_blend) * blend_k;
         self.air_blend += (target_air - self.air_blend) * blend_k;
         self.wall_blend += (target_wall - self.wall_blend) * blend_k;
         self.dash_blend += (target_dash - self.dash_blend) * (dt * 24.0).clamp(0.0, 1.0);
+        self.mantle_blend += (target_mantle - self.mantle_blend) * (dt * 26.0).clamp(0.0, 1.0);
 
         self.skid_timer = (self.skid_timer - dt).max(0.0);
         self.skid_dust_timer = (self.skid_dust_timer - dt).max(0.0);
@@ -388,6 +402,7 @@ impl Player {
             match self.locomotion {
                 LocomotionState::Dash { dir, .. } => dir as f32 * 0.28,
                 LocomotionState::WallSlide { wall_dir } => -(wall_dir as f32) * 0.10,
+                LocomotionState::LedgeMantle { wall_dir, .. } => wall_dir as f32 * 0.24,
                 _ => (self.vx / tuning.run_max_speed).clamp(-1.0, 1.0) * 0.17,
             }
         };
@@ -423,6 +438,8 @@ impl Player {
         self.footstep_timer = 0.0;
         self.squash_spring.reset(0.24);
         self.lean_spring.reset(0.0);
+        self.mantle_blend = 0.0;
+        self.mantle_progress = 0.0;
         self.skid_timer = 0.0;
         self.slash_anticipation = 0.0;
         self.invuln_timer = 0.75;

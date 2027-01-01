@@ -67,7 +67,7 @@ impl Default for TuningParams {
             jump_cut_mult: 0.45,
             coyote_ms: 100.0,
             jump_buffer_ms: 115.0,
-            corner_correction_px: 10.0,
+            corner_correction_px: 8.0,
 
             wall_slide_speed: 115.0,
             wall_jump_vx: 440.0,

@@ -321,6 +321,12 @@ async fn main() {
                         };
                         particles.spawn_dust(wx, player.aabb.bottom() - 4.0, 1, 30.0);
                     }
+                    PlayerEvent::Mantled { x, y, wall_dir } => {
+                        audio.play_footstep();
+                        particles.spawn_dust(x, y, 5, 72.0);
+                        cape.impulse(vec2(-(wall_dir as f32) * 190.0, -170.0));
+                        foliage_wakes.push_wake(x, y, wall_dir as f32, 16.0, 64.0);
+                    }
                     PlayerEvent::Slashed { dir } => {
                         audio.play_slash();
                         let (ox, oy) = match dir {

@@ -40,6 +40,14 @@ pub struct MoveResult {
     pub corner_nudged: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct LedgeTarget {
+    pub target_x: f32,
+    pub target_y: f32,
+    pub ledge_y: f32,
+    pub lip_gap: f32,
+}
+
 impl TileGrid {
     pub fn new(cols: usize, rows: usize, tile_size: f32, tiles: Vec<TileKind>) -> Self {
         assert_eq!(tiles.len(), cols * rows);
@@ -183,6 +191,107 @@ impl TileGrid {
         self.is_near_wall(rect, dir, 2.0)
     }
 
+    /// Checks only upper/mid body contact so shallow ankle-grazes on platform lips do not trigger WallSlide.
+    pub fn has_upper_wall_contact(&self, rect: &Aabb, dir: i8, margin: f32) -> bool {
+        let m = margin.max(1.0);
+        let h = (rect.h * 0.55).max(1.0);
+        let probe = if dir > 0 {
+            Aabb::new(rect.right(), rect.top() + 3.0, m, h)
+        } else {
+            Aabb::new(rect.left() - m, rect.top() + 3.0, m, h)
+        };
+        self.overlaps_solid(&probe)
+    }
+
+    /// Detects a valid climbable ledge top adjacent to `rect` in `wall_dir` with strict clearance checks.
+    pub fn find_ledge_target(
+        &self,
+        rect: &Aabb,
+        wall_dir: i8,
+        max_lip_gap: f32,
+        reach_margin: f32,
+    ) -> Option<LedgeTarget> {
+        if wall_dir == 0 {
+            return None;
+        }
+        let wall_col = if wall_dir > 0 {
+            ((rect.right() + reach_margin) / self.tile_size).floor() as isize
+        } else {
+            ((rect.left() - reach_margin) / self.tile_size).floor() as isize
+        };
+        // Never mantle onto outer world border columns
+        if wall_col <= 0 || wall_col >= self.cols as isize - 1 {
+            return None;
+        }
+
+        if wall_dir > 0 {
+            let wall_x = wall_col as f32 * self.tile_size;
+            if rect.right() > wall_x + 4.0 || wall_x - rect.right() > reach_margin + 1.0 {
+                return None;
+            }
+        } else {
+            let wall_x = (wall_col + 1) as f32 * self.tile_size;
+            if rect.left() < wall_x - 4.0 || rect.left() - wall_x > reach_margin + 1.0 {
+                return None;
+            }
+        }
+
+        let min_r = ((rect.top() - 4.0) / self.tile_size).floor() as isize;
+        let max_r = ((rect.bottom() + 2.0) / self.tile_size).floor() as isize;
+
+        for r in min_r..=max_r {
+            if r <= 0 || r >= self.rows as isize {
+                continue;
+            }
+            if self.get(wall_col, r) != TileKind::Solid {
+                continue;
+            }
+            if matches!(self.get(wall_col, r - 1), TileKind::Solid | TileKind::Spike) {
+                continue;
+            }
+
+            let ledge_y = r as f32 * self.tile_size;
+            let lip_gap = rect.bottom() - ledge_y;
+            if lip_gap <= 0.0 || lip_gap > max_lip_gap {
+                continue;
+            }
+
+            let target_x = if wall_dir > 0 {
+                wall_col as f32 * self.tile_size + 2.0
+            } else {
+                (wall_col + 1) as f32 * self.tile_size - rect.w - 2.0
+            };
+            let target_y = ledge_y - rect.h;
+
+            let target_rect = Aabb::new(target_x, target_y, rect.w, rect.h);
+            if self.overlaps_solid(&target_rect) || self.overlaps_spike(&target_rect) {
+                continue;
+            }
+            let rise_rect = Aabb::new(
+                rect.x,
+                target_y,
+                rect.w,
+                (rect.bottom() - target_y).max(rect.h),
+            );
+            if self.overlaps_solid(&rise_rect) {
+                continue;
+            }
+            let mid_rect = Aabb::new((rect.x + target_x) * 0.5, target_y, rect.w, rect.h);
+            if self.overlaps_solid(&mid_rect) {
+                continue;
+            }
+
+            return Some(LedgeTarget {
+                target_x,
+                target_y,
+                ledge_y,
+                lip_gap,
+            });
+        }
+
+        None
+    }
+
     pub fn has_solid_below_point(&self, x: f32, y: f32) -> bool {
         let c = (x / self.tile_size).floor() as isize;
         let r = (y / self.tile_size).floor() as isize;
@@ -322,19 +431,15 @@ impl TileGrid {
         if max_px <= 0 {
             return false;
         }
-        // Try shifting right (clipping left corner of head)
         for shift in 1..=max_px {
-            let candidate = rect.translated(shift as f32, 0.0);
-            if !self.overlaps_solid(&candidate) {
-                rect.x = candidate.x;
+            let candidate_r = rect.translated(shift as f32, 0.0);
+            if !self.overlaps_solid(&candidate_r) {
+                rect.x = candidate_r.x;
                 return true;
             }
-        }
-        // Try shifting left (clipping right corner of head)
-        for shift in 1..=max_px {
-            let candidate = rect.translated(-(shift as f32), 0.0);
-            if !self.overlaps_solid(&candidate) {
-                rect.x = candidate.x;
+            let candidate_l = rect.translated(-(shift as f32), 0.0);
+            if !self.overlaps_solid(&candidate_l) {
+                rect.x = candidate_l.x;
                 return true;
             }
         }

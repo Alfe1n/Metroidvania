@@ -54,10 +54,12 @@ pub fn update_action(
 ) -> bool {
     let mut trigger_hitstop = false;
 
-    // Cannot start a slash while dashing or hurt-stunned
+    // Cannot start a slash while dashing, hurt-stunned, or mantling a ledge
     if matches!(
         player.locomotion,
-        LocomotionState::Dash { .. } | LocomotionState::HurtStun { .. }
+        LocomotionState::Dash { .. }
+            | LocomotionState::HurtStun { .. }
+            | LocomotionState::LedgeMantle { .. }
     ) {
         return false;
     }
@@ -608,5 +610,116 @@ mod tests {
             "expected Skidded event on sudden turnaround, got {events:?}"
         );
         assert!(player.skid_timer > 0.0);
+    }
+
+    #[test]
+    fn short_jump_at_platform_lip_mantles_cleanly_onto_top() {
+        let tuning = TuningParams::default();
+        let mut grid = test_room();
+        // Elevated solid platform at cols 8..=11, row 8 (top y = 320, left x = 320, right x = 480)
+        for c in 8..=11 {
+            grid.tiles[8 * grid.cols + c] = TileKind::Solid;
+        }
+
+        // (a) Left side: Foot-lip forgiveness (feet 8px below platform top y=320 -> bottom = 328 => y = 284)
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player_l = Player::new(294.0, 284.0, &tuning);
+        player_l.locomotion = LocomotionState::Airborne;
+        player_l.vx = 280.0;
+        player_l.vy = 20.0;
+        input.move_x = 1;
+
+        player_l.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert_eq!(player_l.locomotion, LocomotionState::Grounded);
+        assert!((player_l.aabb.bottom() - 320.0).abs() < 0.05);
+        assert!(player_l.vx > 150.0, "foot-lip step-up should keep horizontal momentum, got {}", player_l.vx);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Mantled { wall_dir: 1, .. })));
+
+        // (b) Right side: Short jump catching mid-ledge (lip_gap = 24px -> bottom = 344 => y = 300)
+        events.clear();
+        let mut player_r = Player::new(482.0, 300.0, &tuning);
+        player_r.locomotion = LocomotionState::Airborne;
+        player_r.facing = -1;
+        player_r.vx = -220.0;
+        player_r.vy = -40.0;
+        input.move_x = -1;
+
+        let mut entered_mantle = false;
+        for _ in 0..22 {
+            player_r.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+            if matches!(player_r.locomotion, LocomotionState::LedgeMantle { wall_dir: -1, .. }) {
+                entered_mantle = true;
+            }
+            assert!(!grid.overlaps_solid(&player_r.aabb), "player clipped into solid during mantle");
+        }
+        assert!(entered_mantle, "expected right-side catch to enter LedgeMantle");
+        assert_eq!(player_r.locomotion, LocomotionState::Grounded);
+        assert!((player_r.aabb.bottom() - 320.0).abs() < 0.05);
+        assert!(player_r.aabb.right() <= 480.0);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Mantled { wall_dir: -1, .. })));
+    }
+
+    #[test]
+    fn wall_slide_near_platform_top_holding_toward_wall_auto_mantles() {
+        let tuning = TuningParams::default();
+        let mut grid = test_room();
+        for c in 8..=11 {
+            grid.tiles[8 * grid.cols + c] = TileKind::Solid; // top = 320, left = 320
+        }
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        // Sliding on left face of platform near top (x = 296, bottom = 342 => lip_gap = 22px)
+        let mut player = Player::new(296.0, 298.0, &tuning);
+        player.locomotion = LocomotionState::WallSlide { wall_dir: 1 };
+        player.vy = 90.0;
+        input.move_x = 1;
+
+        let mut saw_mantle = false;
+        for _ in 0..20 {
+            player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+            if matches!(player.locomotion, LocomotionState::LedgeMantle { .. }) {
+                saw_mantle = true;
+            }
+        }
+
+        assert!(saw_mantle, "expected wall-slide near ledge top to trigger LedgeMantle");
+        assert_eq!(player.locomotion, LocomotionState::Grounded);
+        assert!((player.aabb.bottom() - 320.0).abs() < 0.05);
+        assert!(player.aabb.x >= 320.0);
+    }
+
+    #[test]
+    fn blocked_ceiling_ledge_refuses_mantle_and_never_clips_solid() {
+        let tuning = TuningParams::default();
+        let mut grid = test_room();
+        // Platform at row 8 (y = 320..360), with solid ceiling block right above leaving only 40px (< player_h=44px)
+        for c in 8..=11 {
+            grid.tiles[8 * grid.cols + c] = TileKind::Solid;
+            grid.tiles[6 * grid.cols + c] = TileKind::Solid; // gap is row 7 only = 40px tall
+        }
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(296.0, 298.0, &tuning);
+        player.locomotion = LocomotionState::WallSlide { wall_dir: 1 };
+        player.vy = 60.0;
+        input.move_x = 1;
+
+        for _ in 0..20 {
+            player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+            assert!(
+                !matches!(player.locomotion, LocomotionState::LedgeMantle { .. }),
+                "must NOT mantle into low ceiling gap"
+            );
+            assert!(!grid.overlaps_solid(&player.aabb), "player clipped into solid tile");
+            assert!(
+                player.aabb.right() <= 320.01,
+                "player penetrated platform wall face: right={}",
+                player.aabb.right()
+            );
+        }
     }
 }

@@ -34,6 +34,8 @@ pub struct PlayerVisualSnapshot {
     pub air_blend: f32,
     pub wall_blend: f32,
     pub dash_blend: f32,
+    pub mantle_blend: f32,
+    pub mantle_progress: f32,
     pub skid_blend: f32,
     pub breath_phase: f32,
     pub slash_anticipation: f32,
@@ -64,6 +66,8 @@ impl PlayerVisualSnapshot {
             air_blend: p.air_blend,
             wall_blend: p.wall_blend,
             dash_blend: p.dash_blend,
+            mantle_blend: p.mantle_blend,
+            mantle_progress: p.mantle_progress,
             skid_blend: (p.skid_timer / 0.14).clamp(0.0, 1.0),
             breath_phase: p.breath_time,
             slash_anticipation: p.slash_anticipation,
@@ -131,11 +135,16 @@ fn compute_rig(snap: &PlayerVisualSnapshot) -> RigAnchors {
         (0.0, 0.0)
     };
 
-    let pelvis = vec2(base_x + lean * 0.22 + antic_x * 0.15, feet_y - 23.0 * sy + bob);
-    let waist = pelvis + vec2(lean * 0.18, -6.0 * sy);
-    let chest = waist + vec2(lean * 0.30 + antic_x * 0.35, -9.0 * sy + antic_y * 0.35);
-    let neck = chest + vec2(lean * 0.14 + antic_x * 0.20, -4.8 * sy);
-    let head_c = neck + vec2(lean * 0.18 + antic_x * 0.25 + f * 1.2, -5.8 * sy + antic_y * 0.25);
+    let mantle_w = snap.mantle_blend.clamp(0.0, 1.0);
+    let mantle_p = snap.mantle_progress.clamp(0.0, 1.0);
+    let mantle_crouch = (1.0 - (mantle_p - 0.5).abs() * 2.0).max(0.0) * mantle_w;
+    let mantle_lean = f * 4.5 * mantle_w;
+
+    let pelvis = vec2(base_x + lean * 0.22 + antic_x * 0.15, feet_y - 23.0 * sy + bob + mantle_crouch * 2.5);
+    let waist = pelvis + vec2(lean * 0.18 + mantle_lean * 0.35, -6.0 * sy + mantle_crouch * 1.2);
+    let chest = waist + vec2(lean * 0.30 + antic_x * 0.35 + mantle_lean * 0.65, -9.0 * sy + antic_y * 0.35);
+    let neck = chest + vec2(lean * 0.14 + antic_x * 0.20 + mantle_lean * 0.3, -4.8 * sy);
+    let head_c = neck + vec2(lean * 0.18 + antic_x * 0.25 + f * 1.2 + mantle_lean * 0.35, -5.8 * sy + antic_y * 0.25);
 
     let shoulder_near = chest + vec2(-f * 3.8 * sx, 1.2);
     let shoulder_far = chest + vec2(f * 5.2 * sx, 1.6);
@@ -346,7 +355,9 @@ pub fn build_silk_knight_mesh(
     let stance = 9.0 + snap.run_blend * 2.5;
     let run_s = snap.run_cycle.sin();
     let run_c = snap.run_cycle.cos();
-    let foot_far_target = vec2(
+    let mantle_w = snap.mantle_blend.clamp(0.0, 1.0);
+    let mantle_p = snap.mantle_progress.clamp(0.0, 1.0);
+    let mut foot_far_target = vec2(
         r.base_x + f * stance * (1.0 - snap.dash_blend * 0.9) - run_s * 12.0 * snap.run_blend
             + f * 3.0 * snap.wall_blend
             + f * 6.0 * snap.skid_blend,
@@ -354,7 +365,7 @@ pub fn build_silk_knight_mesh(
             - 5.0 * snap.air_blend
             - 3.5 * snap.dash_blend,
     );
-    let foot_near_target = vec2(
+    let mut foot_near_target = vec2(
         r.base_x - f * (stance * 0.92) + run_s * 12.0 * snap.run_blend
             + f * 6.0 * snap.air_blend
             - f * 8.0 * snap.dash_blend
@@ -363,6 +374,12 @@ pub fn build_silk_knight_mesh(
             - 2.0 * snap.air_blend
             - 1.5 * snap.dash_blend,
     );
+    if mantle_w > 0.01 {
+        let lift = 1.0 - mantle_p;
+        foot_far_target.x += f * (4.0 + 3.0 * mantle_p) * mantle_w;
+        foot_far_target.y -= 10.0 * lift * mantle_w;
+        foot_near_target.y -= 6.0 * lift * mantle_w;
+    }
 
     let thigh_len = 13.5 * r.sy;
     let shin_len = 13.5 * r.sy;
@@ -382,12 +399,14 @@ pub fn build_silk_knight_mesh(
         mk_c(foot_far_target + vec2(-f * 2.4, 0.4), [-f * 0.6, 0.0, 0.8], 0.0, 1.0, chitin_far, 0.0, 0.65),
     );
 
-    // 3. Far off-hand chitin arm (2-bone IK balancing reach)
-    let off_hand_target = r.shoulder_far
+    // 3. Far off-hand chitin arm (2-bone IK balancing reach, grips ledge lip during mantle)
+    let base_off_hand = r.shoulder_far
         + vec2(
             f * (11.5 - snap.run_blend * 4.0) - run_s * 5.0 * snap.run_blend,
             9.5 - snap.air_blend * 4.5 + snap.dash_blend * 2.0,
         );
+    let mantle_hand = r.shoulder_far + vec2(f * (12.0 - mantle_p * 4.0), -8.5 + mantle_p * 14.0);
+    let off_hand_target = base_off_hand.lerp(mantle_hand, mantle_w);
     let elbow_far = solve_two_bone_ik(r.shoulder_far, off_hand_target, 10.2, 9.8, -f);
     mesh.push_beveled_limb(r.shoulder_far, elbow_far, 2.3, 1.7, chitin_far, 0.0, 0.74, flash);
     mesh.push_beveled_limb(elbow_far, off_hand_target, 1.8, 1.3, chitin_far, 0.0, 0.72, flash);
@@ -624,6 +643,8 @@ mod tests {
             air_blend: 0.0,
             wall_blend: 0.0,
             dash_blend: 0.0,
+            mantle_blend: 0.0,
+            mantle_progress: 0.0,
             skid_blend: 0.0,
             breath_phase: 0.0,
             slash_anticipation: 0.0,

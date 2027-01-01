@@ -3,6 +3,15 @@ pub enum LocomotionState {
     Grounded,
     Airborne,
     WallSlide { wall_dir: i8 }, // -1 left wall, +1 right wall
+    LedgeMantle {
+        wall_dir: i8,
+        timer: f32,
+        duration: f32,
+        start_x: f32,
+        start_y: f32,
+        target_x: f32,
+        target_y: f32,
+    },
     Dash { dir: i8, timer: f32 },
     HurtStun { timer: f32 },
 }
@@ -13,6 +22,7 @@ impl LocomotionState {
             Self::Grounded => "Grounded",
             Self::Airborne => "Airborne",
             Self::WallSlide { .. } => "WallSlide",
+            Self::LedgeMantle { .. } => "LedgeMantle",
             Self::Dash { .. } => "Dash",
             Self::HurtStun { .. } => "HurtStun",
         }

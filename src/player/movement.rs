@@ -13,6 +13,88 @@ fn move_towards(current: f32, target: f32, max_delta: f32) -> f32 {
     }
 }
 
+fn try_start_ledge_mantle_or_step_up(
+    player: &mut Player,
+    input: &mut InputState,
+    grid: &TileGrid,
+    tuning: &TuningParams,
+    events: &mut Vec<PlayerEvent>,
+    wall_dir: i8,
+    pre_vx: f32,
+    allow_foot_lip_only: bool,
+) -> bool {
+    let max_lip_gap = if allow_foot_lip_only { 10.0 } else { 38.0 };
+    let Some(target) = grid.find_ledge_target(&player.aabb, wall_dir, max_lip_gap, 5.0) else {
+        return false;
+    };
+
+    if target.lip_gap <= 10.0 {
+        // Foot-lip forgiveness: smoothly step up onto the platform lip preserving momentum
+        player.aabb.y = target.target_y;
+        player.aabb.x = if wall_dir > 0 {
+            player.aabb.x.max(target.target_x)
+        } else {
+            player.aabb.x.min(target.target_x)
+        };
+        player.vx = if pre_vx.abs() > 80.0 && pre_vx.signum() as i8 == wall_dir {
+            pre_vx * 0.92
+        } else {
+            wall_dir as f32 * tuning.run_max_speed * 0.55
+        };
+        player.vy = 0.0;
+        player.facing = wall_dir;
+        player.locomotion = LocomotionState::Grounded;
+        player.air_dash_available = true;
+        player.coyote_timer = tuning.coyote_ms / 1000.0;
+        player.wall_stick_timer = 0.0;
+        player.wall_coyote_timer = 0.0;
+        player.wall_coyote_dir = 0;
+        player.wall_stick_dir = 0;
+        player.squash_spring.val = -0.08;
+        player.squash_spring.vel = -0.8;
+        events.push(PlayerEvent::Mantled {
+            x: player.aabb.center_x(),
+            y: target.ledge_y,
+            wall_dir,
+        });
+        return true;
+    }
+
+    if !allow_foot_lip_only && target.lip_gap <= 38.0 {
+        player.locomotion = LocomotionState::LedgeMantle {
+            wall_dir,
+            timer: 0.0,
+            duration: 0.125,
+            start_x: player.aabb.x,
+            start_y: player.aabb.y,
+            target_x: target.target_x,
+            target_y: target.target_y,
+        };
+        player.action = ActionState::Ready;
+        player.vx = 0.0;
+        player.vy = 0.0;
+        player.facing = wall_dir;
+        player.wall_stick_timer = 0.0;
+        player.wall_coyote_timer = 0.0;
+        player.wall_coyote_dir = 0;
+        player.wall_stick_dir = 0;
+        player.wall_jump_lock_timer = 0.0;
+        player.air_dash_available = true;
+        input.jump_buffer_ticks = 0;
+        player.squash_spring.val = 0.14;
+        player.squash_spring.vel = 1.2;
+        player.mantle_progress = 0.0;
+        events.push(PlayerEvent::Mantled {
+            x: target.target_x + player.aabb.w * 0.5,
+            y: target.ledge_y,
+            wall_dir,
+        });
+        return true;
+    }
+
+    false
+}
+
 pub fn update_locomotion(
     player: &mut Player,
     dt: f32,
@@ -46,6 +128,126 @@ pub fn update_locomotion(
             };
         } else {
             player.locomotion = LocomotionState::HurtStun { timer: next };
+        }
+        return;
+    }
+
+    // Handle active LedgeMantle (smooth curved climb-up, cancelable near the end)
+    if let LocomotionState::LedgeMantle {
+        wall_dir,
+        timer,
+        duration,
+        start_x,
+        start_y,
+        target_x,
+        target_y,
+    } = player.locomotion
+    {
+        let next_timer = timer + dt;
+        let progress = (next_timer / duration.max(0.001)).clamp(0.0, 1.0);
+        player.mantle_progress = progress;
+        player.facing = wall_dir;
+
+        // Early cancel with Dash or Jump once past the midpoint
+        if progress >= 0.55 {
+            if player.dash_cooldown <= 0.0 && input.consume_dash() {
+                player.aabb.x = target_x;
+                player.aabb.y = target_y;
+                let dash_dir = if input.move_x != 0 {
+                    input.move_x
+                } else {
+                    wall_dir
+                };
+                player.action = ActionState::Ready;
+                player.facing = dash_dir;
+                player.vx = dash_dir as f32 * tuning.dash_speed;
+                player.vy = 0.0;
+                player.locomotion = LocomotionState::Dash {
+                    dir: dash_dir,
+                    timer: tuning.dash_duration_ms / 1000.0,
+                };
+                player.dash_cooldown = tuning.dash_cooldown_ms / 1000.0;
+                player.air_dash_available = true;
+                player.mantle_progress = 0.0;
+                player.squash_spring.val = -0.26;
+                player.squash_spring.vel = -2.0;
+                player.lean_spring.val = dash_dir as f32 * 0.28;
+                player.scale_x = 1.34;
+                player.scale_y = 0.74;
+                events.push(PlayerEvent::Dashed { dir: dash_dir });
+                return;
+            }
+            if input.jump_buffer_ticks > 0 {
+                input.consume_jump();
+                player.aabb.x = target_x;
+                player.aabb.y = target_y;
+                player.vy = tuning.jump_velocity;
+                player.vx = if input.move_x != 0 {
+                    input.move_x as f32 * tuning.run_max_speed * 0.78
+                } else {
+                    wall_dir as f32 * 140.0
+                };
+                player.locomotion = LocomotionState::Airborne;
+                player.air_dash_available = true;
+                player.mantle_progress = 0.0;
+                player.squash_spring.val = 0.24;
+                player.squash_spring.vel = 1.6;
+                player.scale_x = 0.80;
+                player.scale_y = 1.24;
+                events.push(PlayerEvent::Jumped);
+                return;
+            }
+        }
+
+        // Curved 2-phase arc: rise first (cubic ease-out), then glide over the lip (smoothstep)
+        let ease_y = 1.0 - (1.0 - progress).powi(3);
+        let tx = ((progress - 0.12) / 0.88).clamp(0.0, 1.0);
+        let ease_x = tx * tx * (3.0 - 2.0 * tx);
+        let next_x = start_x + (target_x - start_x) * ease_x;
+        let next_y = start_y + (target_y - start_y) * ease_y;
+
+        let next_rect = crate::physics::aabb::Aabb::new(next_x, next_y, player.aabb.w, player.aabb.h);
+        if !grid.overlaps_solid(&next_rect) {
+            player.aabb.x = next_x;
+            player.aabb.y = next_y;
+        } else {
+            let rise_only = crate::physics::aabb::Aabb::new(start_x, next_y, player.aabb.w, player.aabb.h);
+            if !grid.overlaps_solid(&rise_only) {
+                player.aabb.y = next_y;
+            } else {
+                player.locomotion = LocomotionState::Airborne;
+                player.mantle_progress = 0.0;
+                return;
+            }
+        }
+        player.vx = 0.0;
+        player.vy = 0.0;
+
+        if next_timer >= duration {
+            player.aabb.x = target_x;
+            player.aabb.y = target_y;
+            player.vx = if input.move_x == wall_dir {
+                wall_dir as f32 * tuning.run_max_speed * 0.45
+            } else {
+                0.0
+            };
+            player.vy = 0.0;
+            player.locomotion = LocomotionState::Grounded;
+            player.air_dash_available = true;
+            player.coyote_timer = tuning.coyote_ms / 1000.0;
+            player.squash_spring.val = -0.11;
+            player.squash_spring.vel = -1.1;
+            player.mantle_progress = 0.0;
+        } else {
+            player.locomotion = LocomotionState::LedgeMantle {
+                wall_dir,
+                timer: next_timer,
+                duration,
+                start_x,
+                start_y,
+                target_x,
+                target_y,
+            };
         }
         return;
     }
@@ -252,6 +454,37 @@ pub fn update_locomotion(
         }
     }
 
+    // Ledge mantle / foot-lip forgiveness check before jump/wall-slide when climbing toward a ledge
+    if !grounded && !now_in_water && player.vy >= -420.0 {
+        let climb_dir = if input.move_x != 0 {
+            input.move_x
+        } else if let LocomotionState::WallSlide { wall_dir } = player.locomotion {
+            if input.up_held || input.jump_buffer_ticks > 0 {
+                wall_dir
+            } else {
+                0
+            }
+        } else if input.up_held || input.jump_buffer_ticks > 0 {
+            player.facing
+        } else {
+            0
+        };
+        if climb_dir != 0
+            && try_start_ledge_mantle_or_step_up(
+                player,
+                input,
+                grid,
+                tuning,
+                events,
+                climb_dir,
+                player.vx,
+                false,
+            )
+        {
+            return;
+        }
+    }
+
     // Jump check (grounded, coyote time, buoyant water-leap, or wall-jump with wall coyote)
     if input.jump_buffer_ticks > 0 {
         if grounded || player.coyote_timer > 0.0 {
@@ -336,16 +569,20 @@ pub fn update_locomotion(
     };
     player.vy = (player.vy + gravity * dt).min(fall_cap);
 
-    // Wall-slide check (airborne, falling or near apex, pressing toward wall or stuck)
-    let touch_left = grid.is_touching_wall(&player.aabb, -1);
-    let touch_right = grid.is_touching_wall(&player.aabb, 1);
-    let mut wall_slide_dir = if !grounded && player.vy >= -40.0 {
+    // Wall-slide check (airborne, falling/apex, upper-body contact, and NOT on a mantleable ledge lip)
+    let touch_left = grid.has_upper_wall_contact(&player.aabb, -1, 2.5);
+    let touch_right = grid.has_upper_wall_contact(&player.aabb, 1, 2.5);
+    let mut wall_slide_dir = if !grounded && player.vy >= -15.0 {
         if touch_left
             && (input.move_x < 0 || (player.wall_stick_timer > 0.0 && player.wall_stick_dir == -1))
+            && !(grid.find_ledge_target(&player.aabb, -1, 38.0, 5.0).is_some()
+                && (input.move_x == -1 || input.up_held))
         {
             Some(-1)
         } else if touch_right
             && (input.move_x > 0 || (player.wall_stick_timer > 0.0 && player.wall_stick_dir == 1))
+            && !(grid.find_ledge_target(&player.aabb, 1, 38.0, 5.0).is_some()
+                && (input.move_x == 1 || input.up_held))
         {
             Some(1)
         } else {
@@ -368,6 +605,7 @@ pub fn update_locomotion(
     }
 
     // Axis-separated AABB collision sweep
+    let pre_vx = player.vx;
     let res = grid.move_and_collide(
         &mut player.aabb,
         player.vx * dt,
@@ -375,6 +613,28 @@ pub fn update_locomotion(
         tuning.corner_correction_px,
         player.drop_through_timer > 0.0,
     );
+
+    if !grid.is_grounded(&player.aabb)
+        && res.collided_x
+        && res.hit_wall_dir != 0
+        && player.vy >= -420.0
+    {
+        let active_climb = input.move_x == res.hit_wall_dir || input.up_held;
+        if active_climb || (pre_vx.signum() as i8 == res.hit_wall_dir && pre_vx.abs() > 10.0) {
+            if try_start_ledge_mantle_or_step_up(
+                player,
+                input,
+                grid,
+                tuning,
+                events,
+                res.hit_wall_dir,
+                pre_vx,
+                !active_climb,
+            ) {
+                return;
+            }
+        }
+    }
 
     if res.collided_x {
         player.vx = 0.0;
@@ -394,7 +654,7 @@ pub fn update_locomotion(
         player.vy = 0.0;
     }
 
-    // Update final locomotion state (immediate wall grip on contact!)
+    // Update final locomotion state (immediate wall grip only on true upper-body contact!)
     let now_grounded = grid.is_grounded(&player.aabb);
     if now_grounded {
         player.locomotion = LocomotionState::Grounded;
@@ -403,7 +663,11 @@ pub fn update_locomotion(
         if res.collided_x
             && res.hit_wall_dir != 0
             && player.wall_jump_lock_timer <= 0.0
-            && player.vy >= -60.0
+            && player.vy >= -20.0
+            && grid.has_upper_wall_contact(&player.aabb, res.hit_wall_dir, 2.5)
+            && grid
+                .find_ledge_target(&player.aabb, res.hit_wall_dir, 38.0, 5.0)
+                .is_none()
         {
             player.wall_stick_timer = tuning.wall_stick_ms / 1000.0;
             player.wall_stick_dir = res.hit_wall_dir;
