@@ -87,7 +87,7 @@ impl Default for TuningParams {
             slash_buffer_ms: 100.0,
             dash_buffer_ms: 100.0,
             pogo_velocity: -600.0,
-            hitstop_ms: 50.0,
+            hitstop_ms: 40.0,
             recoil_vx: 220.0,
         }
     }

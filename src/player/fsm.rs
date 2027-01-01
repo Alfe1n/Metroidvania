@@ -13,6 +13,7 @@ pub enum LocomotionState {
         target_y: f32,
     },
     Dash { dir: i8, timer: f32 },
+    Binding { timer: f32, duration: f32 },
     HurtStun { timer: f32 },
 }
 
@@ -24,6 +25,7 @@ impl LocomotionState {
             Self::WallSlide { .. } => "WallSlide",
             Self::LedgeMantle { .. } => "LedgeMantle",
             Self::Dash { .. } => "Dash",
+            Self::Binding { .. } => "Binding",
             Self::HurtStun { .. } => "HurtStun",
         }
     }

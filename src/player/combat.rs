@@ -54,12 +54,13 @@ pub fn update_action(
 ) -> bool {
     let mut trigger_hitstop = false;
 
-    // Cannot start a slash while dashing, hurt-stunned, or mantling a ledge
+    // Cannot start a slash while dashing, hurt-stunned, mantling, or binding silk
     if matches!(
         player.locomotion,
         LocomotionState::Dash { .. }
             | LocomotionState::HurtStun { .. }
             | LocomotionState::LedgeMantle { .. }
+            | LocomotionState::Binding { .. }
     ) {
         return false;
     }
@@ -186,13 +187,11 @@ fn check_slash_hits(
             if dir == SlashDir::Down {
                 player.vy = tuning.pogo_velocity;
                 player.air_dash_available = true;
-                player.silk = (player.silk + 12.0).min(100.0);
+                let silk_gain = enemy.silk_on_hit() * 0.75
+                    + if killed { enemy.silk_kill_bonus() } else { 0.0 };
+                player.silk = (player.silk + silk_gain).min(100.0);
                 if killed {
-                    player.rosaries += if enemy.kind == crate::enemy::EnemyKind::CavernWasp {
-                        20
-                    } else {
-                        15
-                    };
+                    player.rosaries += enemy.rosary_reward();
                 }
                 player.squash_spring.val = 0.24;
                 player.squash_spring.vel = 1.5;
@@ -204,13 +203,11 @@ fn check_slash_hits(
                     is_spike: false,
                 });
             } else {
-                player.silk = (player.silk + 18.0).min(100.0);
+                let silk_gain = enemy.silk_on_hit()
+                    + if killed { enemy.silk_kill_bonus() } else { 0.0 };
+                player.silk = (player.silk + silk_gain).min(100.0);
                 if killed {
-                    player.rosaries += if enemy.kind == crate::enemy::EnemyKind::CavernWasp {
-                        20
-                    } else {
-                        15
-                    };
+                    player.rosaries += enemy.rosary_reward();
                 }
                 // Horizontal recoil
                 let recoil_dir = match dir {
@@ -226,6 +223,7 @@ fn check_slash_hits(
                     y: hy,
                     dir,
                     killed,
+                    kind: enemy.kind,
                 });
             }
         }
@@ -499,8 +497,8 @@ mod tests {
     fn silk_gain_and_bind_restores_mask() {
         let tuning = TuningParams::default();
         let grid = test_room();
-        let beetle = Enemy::new_beetle(1, 240.0, 396.0);
-        let mut enemies = vec![beetle];
+        let stalker = Enemy::new_moss_stalker(1, 240.0, 396.0);
+        let mut enemies = vec![stalker];
         let mut events = Vec::new();
         let mut input = InputState::new();
         let mut player = Player::new(200.0, 396.0, &tuning);
@@ -513,16 +511,20 @@ mod tests {
             hit_ids: Vec::new(),
         };
 
-        // Hit beetle -> grants +18 silk (45 -> 63)
+        // Hit MossStalker -> grants +16 silk (45 -> 61)
         player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
-        assert!((player.silk - 63.0).abs() < 0.01);
+        assert!((player.silk - 61.0).abs() < 0.01);
 
-        // Press Bind -> consumes 60 silk (63 -> 3) and restores 1 mask (4 -> 5)
+        // Press Bind -> enters 0.75s Binding channel, completes after 92 ticks (~0.77s)
         input.bind_pressed = true;
-        player.invuln_timer = 0.5;
+        player.invuln_timer = 1.2;
         player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(matches!(player.locomotion, LocomotionState::Binding { .. }));
+        for _ in 0..95 {
+            player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        }
         assert_eq!(player.hp, 5);
-        assert!((player.silk - 3.0).abs() < 0.01);
+        assert!((player.silk - 1.0).abs() < 0.01);
         assert!(events.iter().any(|e| matches!(e, PlayerEvent::BoundHeal { .. })));
     }
 
@@ -720,6 +722,144 @@ mod tests {
                 "player penetrated platform wall face: right={}",
                 player.aabb.right()
             );
+        }
+    }
+
+    #[test]
+    fn player_slash_damages_enemy_and_gains_silk() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = vec![Enemy::new_mossbound_husk(1, 240.0, 384.0)];
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(200.0, 396.0, &tuning);
+        player.locomotion = LocomotionState::Grounded;
+        player.silk = 20.0;
+        player.action = ActionState::SlashActive {
+            dir: SlashDir::Right,
+            timer: 0.05,
+            hit_ids: Vec::new(),
+        };
+
+        let hitstop = player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(hitstop);
+        assert_eq!(enemies[0].hp, 5, "MossboundHusk should take 1 damage (6 -> 5)");
+        assert!(matches!(enemies[0].state, crate::enemy::EnemyState::HurtStagger { .. }));
+        assert!((player.silk - 44.0).abs() < 0.01, "expected +24 silk on Husk hit, got {}", player.silk);
+    }
+
+    #[test]
+    fn down_slash_on_enemy_triggers_pogo_bounce() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = vec![Enemy::new_spore_wasp(1, 200.0, 260.0)];
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(204.0, 200.0, &tuning);
+        player.locomotion = LocomotionState::Airborne;
+        player.air_dash_available = false;
+        player.vy = 220.0;
+        player.action = ActionState::SlashActive {
+            dir: SlashDir::Down,
+            timer: 0.05,
+            hit_ids: Vec::new(),
+        };
+
+        let hitstop = player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(hitstop);
+        assert!(player.air_dash_available);
+        assert!((player.vy - tuning.pogo_velocity).abs() < 25.0);
+        assert_eq!(enemies[0].hp, 1);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::Pogoed { is_spike: false, .. })));
+    }
+
+    #[test]
+    fn bind_heals_mask_after_channel_and_cancels_when_damaged() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(200.0, 396.0, &tuning);
+        player.locomotion = LocomotionState::Grounded;
+        player.hp = 3;
+        player.silk = 70.0;
+        input.bind_pressed = true;
+
+        // Start channel -> enters Binding without instant heal
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(matches!(player.locomotion, LocomotionState::Binding { .. }));
+        assert_eq!(player.hp, 3);
+        assert!((player.silk - 70.0).abs() < 0.01);
+
+        // Complete 0.75s channel -> +1 HP, -60 Silk
+        for _ in 0..95 {
+            player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        }
+        assert_eq!(player.hp, 4);
+        assert!((player.silk - 10.0).abs() < 0.01);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::BoundHeal { .. })));
+
+        // Interruption test: start Binding with 65 silk, enemy collides mid-channel -> aborts heal & damages
+        events.clear();
+        player.silk = 65.0;
+        player.invuln_timer = 0.0;
+        input.bind_pressed = true;
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert!(matches!(player.locomotion, LocomotionState::Binding { .. }));
+        let mut attacker = vec![Enemy::new_moss_stalker(9, player.aabb.x, player.aabb.y)];
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut attacker, &[], &tuning, &mut events);
+        assert_eq!(player.hp, 3, "interrupted Bind should NOT heal and must take 1 damage");
+        assert!(matches!(player.locomotion, LocomotionState::HurtStun { .. }));
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::BindInterrupted { .. })));
+    }
+
+    #[test]
+    fn invulnerability_frames_prevent_consecutive_damage() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = vec![Enemy::new_moss_stalker(1, 200.0, 396.0)];
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(200.0, 396.0, &tuning);
+        player.hp = 5;
+
+        // First collision takes 1 mask and grants 1.0s i-frames
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert_eq!(player.hp, 4);
+        assert!(player.invuln_timer > 0.9);
+
+        // Place enemy directly on player again during i-frames -> must NOT take second hit
+        for _ in 0..30 {
+            enemies[0].aabb.x = player.aabb.x;
+            enemies[0].aabb.y = player.aabb.y;
+            player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        }
+        assert_eq!(player.hp, 4, "i-frames must block consecutive hits");
+    }
+
+    #[test]
+    fn room_transition_resets_enemy_pool_cleanly() {
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let mut pool = crate::enemy::EnemyPool::new();
+        let r0 = world.room(0);
+        let r1 = world.room(1);
+
+        pool.spawn_room(&r0.enemy_spawns);
+        let cap_before = pool.capacity();
+        assert_eq!(pool.len(), r0.enemy_spawns.len());
+        // Kill / damage Room 0 enemies
+        pool.as_mut_slice()[0].hp = 0;
+        pool.as_mut_slice()[0].alive = false;
+
+        // Swap to Room 1 -> fresh enemies, zero heap growth
+        pool.spawn_room(&r1.enemy_spawns);
+        assert_eq!(pool.len(), r1.enemy_spawns.len());
+        assert_eq!(pool.capacity(), cap_before);
+        for e in pool.as_slice() {
+            assert!(e.alive);
+            assert_eq!(e.hp, e.max_hp);
+            assert_eq!(e.state, crate::enemy::EnemyState::Patrol);
         }
     }
 }

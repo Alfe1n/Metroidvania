@@ -36,6 +36,8 @@ pub struct PlayerVisualSnapshot {
     pub dash_blend: f32,
     pub mantle_blend: f32,
     pub mantle_progress: f32,
+    pub bind_blend: f32,
+    pub bind_progress: f32,
     pub skid_blend: f32,
     pub breath_phase: f32,
     pub slash_anticipation: f32,
@@ -68,6 +70,8 @@ impl PlayerVisualSnapshot {
             dash_blend: p.dash_blend,
             mantle_blend: p.mantle_blend,
             mantle_progress: p.mantle_progress,
+            bind_blend: p.bind_blend,
+            bind_progress: p.bind_progress,
             skid_blend: (p.skid_timer / 0.14).clamp(0.0, 1.0),
             breath_phase: p.breath_time,
             slash_anticipation: p.slash_anticipation,
@@ -223,6 +227,38 @@ pub fn draw_player_aura(snap: &PlayerVisualSnapshot, tex: &GameTextures) {
             ..Default::default()
         },
     );
+
+    if snap.bind_blend > 0.01 {
+        let bp = snap.bind_progress.clamp(0.0, 1.0);
+        let bw = snap.bind_blend.clamp(0.0, 1.0);
+        let cy = feet_y - 26.0;
+        let glow_r = 46.0 + bp * 38.0;
+        draw_texture_ex(
+            &tex.radial_glow,
+            base_x - glow_r,
+            cy - glow_r,
+            Color::new(1.0, 0.98, 0.92, (0.28 + bp * 0.36) * bw),
+            DrawTextureParams {
+                dest_size: Some(vec2(glow_r * 2.0, glow_r * 2.0)),
+                ..Default::default()
+            },
+        );
+        // Tightening Silksong silk-cocoon arcs revolving around the Silk Knight
+        let outer = 38.0 - bp * 10.0;
+        let segs = 14;
+        for strand in 0..2 {
+            let phase = bp * std::f32::consts::TAU * 2.2 + strand as f32 * PI;
+            for i in 0..segs {
+                let t0 = i as f32 / segs as f32;
+                let t1 = (i + 1) as f32 / segs as f32;
+                let a0 = phase + t0 * PI * 1.25;
+                let a1 = phase + t1 * PI * 1.25;
+                let p0 = vec2(base_x + a0.cos() * outer, cy + a0.sin() * (outer * 1.15));
+                let p1 = vec2(base_x + a1.cos() * outer, cy + a1.sin() * (outer * 1.15));
+                draw_line(p0.x, p0.y, p1.x, p1.y, 2.2 * t1 + 0.5, Color::new(1.0, 0.97, 0.90, bw * t1 * 0.92));
+            }
+        }
+    }
 
     if snap.bind_flash > 0.0 {
         let t = (snap.bind_flash / 0.45).clamp(0.0, 1.0);
@@ -406,7 +442,10 @@ pub fn build_silk_knight_mesh(
             9.5 - snap.air_blend * 4.5 + snap.dash_blend * 2.0,
         );
     let mantle_hand = r.shoulder_far + vec2(f * (12.0 - mantle_p * 4.0), -8.5 + mantle_p * 14.0);
-    let off_hand_target = base_off_hand.lerp(mantle_hand, mantle_w);
+    let bind_hand = r.chest + vec2(f * 3.5, 1.5);
+    let off_hand_target = base_off_hand
+        .lerp(mantle_hand, mantle_w)
+        .lerp(bind_hand, snap.bind_blend.clamp(0.0, 1.0));
     let elbow_far = solve_two_bone_ik(r.shoulder_far, off_hand_target, 10.2, 9.8, -f);
     mesh.push_beveled_limb(r.shoulder_far, elbow_far, 2.3, 1.7, chitin_far, 0.0, 0.74, flash);
     mesh.push_beveled_limb(elbow_far, off_hand_target, 1.8, 1.3, chitin_far, 0.0, 0.72, flash);
@@ -645,6 +684,8 @@ mod tests {
             dash_blend: 0.0,
             mantle_blend: 0.0,
             mantle_progress: 0.0,
+            bind_blend: 0.0,
+            bind_progress: 0.0,
             skid_blend: 0.0,
             breath_phase: 0.0,
             slash_anticipation: 0.0,

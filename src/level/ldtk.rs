@@ -135,12 +135,12 @@ mod tests {
         let beetles = lvl
             .enemies
             .iter()
-            .filter(|e| e.kind == EnemyKind::PatrolBeetle)
+            .filter(|e| e.kind == EnemyKind::MossStalker)
             .count();
         let wasps = lvl
             .enemies
             .iter()
-            .filter(|e| e.kind == EnemyKind::CavernWasp)
+            .filter(|e| e.kind == EnemyKind::SporeWasp)
             .count();
         let orbs = lvl
             .enemies

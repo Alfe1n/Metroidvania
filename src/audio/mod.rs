@@ -25,6 +25,8 @@ pub struct AudioBank {
     pogo_spike: Option<Sound>,
     hurt: Option<Sound>,
     bind: Option<Sound>,
+    bind_channel: Option<Sound>,
+    telegraph: Option<Sound>,
     water_plunge: Option<Sound>,
     water_exit: Option<Sound>,
     water_wade: [Option<Sound>; 2],
@@ -54,6 +56,8 @@ impl AudioBank {
             pogo_spike: None,
             hurt: None,
             bind: None,
+            bind_channel: None,
+            telegraph: None,
             water_plunge: None,
             water_exit: None,
             water_wade: [None, None],
@@ -88,6 +92,8 @@ impl AudioBank {
         let pogo_spike_b = synth::gen_pogo_spike();
         let hurt_b = synth::gen_hurt();
         let bind_b = synth::gen_bind();
+        let bind_ch_b = synth::gen_bind_channel();
+        let tele_b = synth::gen_enemy_telegraph();
         let w_plunge_b = synth::gen_water_plunge();
         let w_exit_b = synth::gen_water_exit();
         let w_wade0_b = synth::gen_water_wade(0);
@@ -109,6 +115,8 @@ impl AudioBank {
         self.pogo_spike = load_sound_from_bytes(&pogo_spike_b).await.ok();
         self.hurt = load_sound_from_bytes(&hurt_b).await.ok();
         self.bind = load_sound_from_bytes(&bind_b).await.ok();
+        self.bind_channel = load_sound_from_bytes(&bind_ch_b).await.ok();
+        self.telegraph = load_sound_from_bytes(&tele_b).await.ok();
         self.water_plunge = load_sound_from_bytes(&w_plunge_b).await.ok();
         self.water_exit = load_sound_from_bytes(&w_exit_b).await.ok();
         self.water_wade[0] = load_sound_from_bytes(&w_wade0_b).await.ok();
@@ -254,6 +262,14 @@ impl AudioBank {
 
     pub fn play_bind(&self) {
         self.play_opt(&self.bind, 0.36);
+    }
+
+    pub fn play_bind_channel(&self) {
+        self.play_opt(&self.bind_channel, 0.28);
+    }
+
+    pub fn play_telegraph(&self) {
+        self.play_opt(&self.telegraph, 0.26);
     }
 
     pub fn play_water_splash(&self, entering: bool, speed: f32) {

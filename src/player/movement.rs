@@ -132,6 +132,39 @@ pub fn update_locomotion(
         return;
     }
 
+    // Handle active Binding channel (Silksong hover/grounded silk weave)
+    if let LocomotionState::Binding { timer, duration } = player.locomotion {
+        let next = timer + dt;
+        player.vx = move_towards(player.vx, 0.0, 1400.0 * dt);
+        player.vy = 0.0;
+        let progress = (next / duration.max(0.001)).clamp(0.0, 1.0);
+        player.bind_progress = progress;
+        player.squash_spring.val = (progress * 0.12).min(0.12);
+        if next >= duration {
+            player.silk = (player.silk - 60.0).max(0.0);
+            player.hp = (player.hp + 1).min(player.max_hp);
+            player.bind_flash_timer = 0.48;
+            player.bind_progress = 0.0;
+            player.squash_spring.val = 0.20;
+            player.squash_spring.vel = 1.4;
+            player.locomotion = if grid.is_grounded(&player.aabb) {
+                LocomotionState::Grounded
+            } else {
+                LocomotionState::Airborne
+            };
+            events.push(PlayerEvent::BoundHeal {
+                x: player.aabb.center_x(),
+                y: player.aabb.center_y(),
+            });
+        } else {
+            player.locomotion = LocomotionState::Binding {
+                timer: next,
+                duration,
+            };
+        }
+        return;
+    }
+
     // Handle active LedgeMantle (smooth curved climb-up, cancelable near the end)
     if let LocomotionState::LedgeMantle {
         wall_dir,

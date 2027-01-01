@@ -196,6 +196,67 @@ impl ParticleSystem {
         });
     }
 
+    pub fn spawn_chitin_burst(&mut self, x: f32, y: f32, is_spore: bool, heavy: bool) {
+        let count = if heavy { 14 } else { 8 };
+        for i in 0..count {
+            let ang = self.rand_range(0.0, TAU);
+            let spd = self.rand_range(90.0, if heavy { 340.0 } else { 250.0 });
+            let size = self.rand_range(if heavy { 3.5 } else { 2.8 }, if heavy { 7.5 } else { 5.2 });
+            let life = self.rand_range(0.24, if is_spore { 0.56 } else { 0.40 });
+            let color = if is_spore {
+                if i % 2 == 0 {
+                    Color::new(0.66, 0.90, 0.42, 0.85)
+                } else {
+                    Color::new(0.88, 0.78, 0.36, 0.80)
+                }
+            } else if i % 3 == 0 {
+                Color::new(0.32, 0.62, 0.36, 0.90)
+            } else {
+                Color::new(0.22, 0.26, 0.32, 0.95)
+            };
+            self.particles.push(Particle {
+                pos: vec2(x, y),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd - (if is_spore { 40.0 } else { 95.0 })),
+                size,
+                life,
+                max_life: life,
+                color,
+                kind: if is_spore {
+                    ParticleKind::Dust
+                } else {
+                    ParticleKind::Spark
+                },
+            });
+        }
+    }
+
+    pub fn spawn_bind_threads(&mut self, x: f32, y: f32) {
+        for _ in 0..3 {
+            let ang = self.rand_range(0.0, TAU);
+            let dist = self.rand_range(28.0, 48.0);
+            let spd = self.rand_range(65.0, 120.0);
+            let size = self.rand_range(12.0, 22.0);
+            let life = self.rand_range(0.18, 0.30);
+            let spin = self.rand_range(-6.0, 6.0);
+            let wave_phase = self.rand_range(0.0, TAU);
+            let curl = self.rand_range(0.4, 0.9);
+            self.particles.push(Particle {
+                pos: vec2(x + ang.cos() * dist, y + ang.sin() * dist),
+                vel: vec2(-ang.cos() * spd, -ang.sin() * spd),
+                size,
+                life,
+                max_life: life,
+                color: Color::new(1.0, 0.98, 0.92, 0.92),
+                kind: ParticleKind::SilkStrand {
+                    angle: ang + PI * 0.5,
+                    spin,
+                    wave_phase,
+                    curl,
+                },
+            });
+        }
+    }
+
     /// Spawns 6 fluttering torn silk strands ripping off along the slash arc tangent.
     pub fn spawn_slash_strands(&mut self, x: f32, y: f32, dir: SlashDir) {
         let base_ang = match dir {

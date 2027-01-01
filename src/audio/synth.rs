@@ -568,6 +568,53 @@ pub fn gen_cavern_ambience() -> Vec<u8> {
     encode_wav_stereo_i16(&left, &right)
 }
 
+/// Short chitin hiss + metallic glint warning ping when Moss Stalker / Mossbound Husk telegraphs.
+pub fn gen_enemy_telegraph() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.22) as usize;
+    let mut seed = 0x7712_ABCDu32;
+    let mut svf = Svf::default();
+    let mut phase = 0.0f32;
+    let mut samples = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let noise = lcg_noise(&mut seed);
+        let (_, hiss, _) = svf.step(noise, 1450.0 + t * 1800.0, 2.2);
+        let freq = 980.0 + 420.0 * t.powf(0.6);
+        phase += TAU * freq / SAMPLE_RATE as f32;
+        let ping = phase.sin() * (1.0 - t).powf(2.6) * (t * 28.0).min(1.0);
+        let env = (t * 14.0).min(1.0) * (1.0 - t).powf(1.8);
+        samples[i] = (hiss * 0.42 * env + ping * 0.44).clamp(-0.95, 0.95);
+    }
+    apply_cavern_tail(&mut samples, 0.24);
+    encode_wav_mono_i16(&samples)
+}
+
+/// Resonant shimmering silk-thread chord played while channeling Bind heal.
+pub fn gen_bind_channel() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.48) as usize;
+    let mut seed = 0x4433_2211u32;
+    let mut svf = Svf::default();
+    let mut p1 = 0.0f32;
+    let mut p2 = 0.0f32;
+    let mut p3 = 0.0f32;
+    let mut samples = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let rise = 1.0 + t * 0.16;
+        p1 += TAU * 293.66 * rise / SAMPLE_RATE as f32; // D4
+        p2 += TAU * 440.00 * rise / SAMPLE_RATE as f32; // A4
+        p3 += TAU * 587.33 * rise / SAMPLE_RATE as f32; // D5
+        let chord = p1.sin() * 0.28 + p2.sin() * 0.22 + p3.sin() * 0.16;
+        let noise = lcg_noise(&mut seed);
+        let (_, silk_air, _) = svf.step(noise, 1800.0 + 1600.0 * t, 2.4);
+        let env = (t * 6.0).min(1.0) * (1.0 - t * 0.35);
+        let fade_out = ((1.0 - t) * 7.0).min(1.0);
+        samples[i] = ((chord + silk_air * 0.18) * env * fade_out).clamp(-0.95, 0.95);
+    }
+    apply_cavern_tail(&mut samples, 0.32);
+    encode_wav_mono_i16(&samples)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,4 +1,4 @@
-use crate::enemy::Enemy;
+use crate::enemy::{EnemyKind, EnemySpawnDef};
 use crate::physics::aabb::Aabb;
 use crate::physics::collision::{TileGrid, TileKind};
 
@@ -45,7 +45,7 @@ pub struct RoomDef {
     pub spawns: Vec<SpawnPoint>,
     pub gates: Vec<TransitionGate>,
     pub safe_points: Vec<(f32, f32)>,
-    pub enemies: Vec<Enemy>,
+    pub enemy_spawns: Vec<EnemySpawnDef>,
 }
 
 impl RoomDef {
@@ -181,11 +181,12 @@ fn build_mossgrotto_depths() -> RoomDef {
     fill_rect(&mut t, 15, 19, 14, 14, TileKind::OneWay);
     fill_rect(&mut t, 24, 30, 13, 13, TileKind::Solid);
 
-    let enemies = vec![
-        Enemy::new_beetle(1, 200.0, 12.0 * TILE_SIZE - 26.0),
-        Enemy::new_beetle(2, 920.0, FLOOR_Y - 26.0),
-        Enemy::new_pogo_orb(3, 680.0, 390.0),
-        Enemy::new_wasp(4, 1120.0, 440.0),
+    let enemy_spawns = vec![
+        EnemySpawnDef { id: 1, kind: EnemyKind::MossStalker, x: 200.0, y: 12.0 * TILE_SIZE - 28.0 },
+        EnemySpawnDef { id: 2, kind: EnemyKind::MossStalker, x: 920.0, y: FLOOR_Y - 28.0 },
+        EnemySpawnDef { id: 3, kind: EnemyKind::PogoOrb, x: 680.0, y: 390.0 },
+        EnemySpawnDef { id: 4, kind: EnemyKind::SporeWasp, x: 720.0, y: 500.0 },
+        EnemySpawnDef { id: 5, kind: EnemyKind::MossboundHusk, x: 1160.0, y: FLOOR_Y - 56.0 },
     ];
 
     RoomDef {
@@ -207,7 +208,7 @@ fn build_mossgrotto_depths() -> RoomDef {
         ],
         gates: vec![right_gate("sunlit_crossing", "from_left")],
         safe_points: vec![(200.0, FLOOR_Y), (1040.0, FLOOR_Y)],
-        enemies,
+        enemy_spawns,
     }
 }
 
@@ -224,12 +225,13 @@ fn build_sunlit_crossing() -> RoomDef {
     fill_rect(&mut t, 5, 8, 13, 13, TileKind::Solid);
     fill_rect(&mut t, 29, 32, 13, 13, TileKind::Solid);
 
-    let enemies = vec![
-        Enemy::new_beetle(10, 300.0, FLOOR_Y - 26.0),
-        Enemy::new_beetle(11, 1180.0, FLOOR_Y - 26.0),
-        Enemy::new_pogo_orb(12, 560.0, 410.0),
-        Enemy::new_pogo_orb(13, 940.0, 390.0),
-        Enemy::new_wasp(14, 740.0, 430.0),
+    let enemy_spawns = vec![
+        EnemySpawnDef { id: 10, kind: EnemyKind::MossStalker, x: 300.0, y: FLOOR_Y - 28.0 },
+        EnemySpawnDef { id: 11, kind: EnemyKind::MossboundHusk, x: 1160.0, y: FLOOR_Y - 56.0 },
+        EnemySpawnDef { id: 12, kind: EnemyKind::PogoOrb, x: 560.0, y: 390.0 },
+        EnemySpawnDef { id: 13, kind: EnemyKind::PogoOrb, x: 940.0, y: 380.0 },
+        EnemySpawnDef { id: 14, kind: EnemyKind::SporeWasp, x: 620.0, y: 460.0 },
+        EnemySpawnDef { id: 15, kind: EnemyKind::SporeWasp, x: 920.0, y: 440.0 },
     ];
 
     RoomDef {
@@ -245,7 +247,7 @@ fn build_sunlit_crossing() -> RoomDef {
             right_gate("bonebottom_outskirts", "from_left"),
         ],
         safe_points: vec![(220.0, FLOOR_Y), (1260.0, FLOOR_Y)],
-        enemies,
+        enemy_spawns,
     }
 }
 
@@ -263,12 +265,13 @@ fn build_bonebottom_outskirts() -> RoomDef {
     fill_rect(&mut t, 6, 10, 14, 14, TileKind::Solid);
     fill_rect(&mut t, 28, 32, 14, 14, TileKind::Solid);
 
-    let enemies = vec![
-        Enemy::new_beetle(20, 360.0, FLOOR_Y - 26.0),
-        Enemy::new_pogo_orb(21, 630.0, 510.0),
-        Enemy::new_pogo_orb(22, 950.0, 510.0),
-        Enemy::new_wasp(23, 780.0, 420.0),
-        Enemy::new_wasp(24, 1180.0, 470.0),
+    let enemy_spawns = vec![
+        EnemySpawnDef { id: 20, kind: EnemyKind::MossStalker, x: 340.0, y: FLOOR_Y - 28.0 },
+        EnemySpawnDef { id: 21, kind: EnemyKind::PogoOrb, x: 630.0, y: 505.0 },
+        EnemySpawnDef { id: 22, kind: EnemyKind::PogoOrb, x: 950.0, y: 505.0 },
+        EnemySpawnDef { id: 23, kind: EnemyKind::SporeWasp, x: 560.0, y: 460.0 },
+        EnemySpawnDef { id: 24, kind: EnemyKind::SporeWasp, x: 1140.0, y: 465.0 },
+        EnemySpawnDef { id: 25, kind: EnemyKind::MossboundHusk, x: 760.0, y: 17.0 * TILE_SIZE - 56.0 },
     ];
 
     RoomDef {
@@ -284,7 +287,7 @@ fn build_bonebottom_outskirts() -> RoomDef {
             right_gate("bonebottom_sanctum", "from_left"),
         ],
         safe_points: vec![(220.0, FLOOR_Y), (780.0, 17.0 * TILE_SIZE), (1280.0, FLOOR_Y)],
-        enemies,
+        enemy_spawns,
     }
 }
 
@@ -297,10 +300,12 @@ fn build_bonebottom_sanctum() -> RoomDef {
     fill_rect(&mut t, 8, 12, 13, 13, TileKind::OneWay);
     fill_rect(&mut t, 25, 30, 13, 13, TileKind::OneWay);
 
-    let enemies = vec![
-        Enemy::new_pogo_orb(30, 600.0, 390.0),
-        Enemy::new_pogo_orb(31, 960.0, 390.0),
-        Enemy::new_beetle(32, 1180.0, FLOOR_Y - 26.0),
+    let enemy_spawns = vec![
+        EnemySpawnDef { id: 30, kind: EnemyKind::PogoOrb, x: 600.0, y: 390.0 },
+        EnemySpawnDef { id: 31, kind: EnemyKind::PogoOrb, x: 960.0, y: 390.0 },
+        EnemySpawnDef { id: 32, kind: EnemyKind::MossboundHusk, x: 760.0, y: 16.0 * TILE_SIZE - 56.0 },
+        EnemySpawnDef { id: 33, kind: EnemyKind::SporeWasp, x: 1080.0, y: 470.0 },
+        EnemySpawnDef { id: 34, kind: EnemyKind::MossStalker, x: 1200.0, y: FLOOR_Y - 28.0 },
     ];
 
     RoomDef {
@@ -313,7 +318,7 @@ fn build_bonebottom_sanctum() -> RoomDef {
         spawns: vec![spawn_from_left()],
         gates: vec![left_gate("bonebottom_outskirts", "from_right")],
         safe_points: vec![(220.0, FLOOR_Y), (760.0, 16.0 * TILE_SIZE)],
-        enemies,
+        enemy_spawns,
     }
 }
 

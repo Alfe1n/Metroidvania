@@ -48,9 +48,11 @@ pub enum PlayerEvent {
     WallSlideTick { wall_dir: i8 },
     Mantled { x: f32, y: f32, wall_dir: i8 },
     Slashed { dir: SlashDir },
-    HitEnemy { x: f32, y: f32, dir: SlashDir, killed: bool },
+    HitEnemy { x: f32, y: f32, dir: SlashDir, killed: bool, kind: crate::enemy::EnemyKind },
     Pogoed { x: f32, y: f32, is_spike: bool },
     Hurt { x: f32, y: f32 },
+    BindStarted { x: f32, y: f32 },
+    BindInterrupted { x: f32, y: f32 },
     BoundHeal { x: f32, y: f32 },
     FullDeathRespawn,
     WaterSplash { x: f32, y: f32, entering: bool, speed: f32 },
@@ -98,6 +100,7 @@ pub struct Player {
     pub rosaries: u32,
     pub mask_shake_timer: f32,
     pub bind_flash_timer: f32,
+    pub damage_vignette_timer: f32,
     pub respawn_fade_timer: f32,
 
     // Procedural kinematics & continuous pose blending (120Hz fixed timestep)
@@ -109,6 +112,8 @@ pub struct Player {
     pub dash_blend: f32,
     pub mantle_blend: f32,
     pub mantle_progress: f32,
+    pub bind_blend: f32,
+    pub bind_progress: f32,
     pub skid_timer: f32,
     pub skid_dust_timer: f32,
     pub breath_time: f32,
@@ -161,6 +166,7 @@ impl Player {
             rosaries: 0,
             mask_shake_timer: 0.0,
             bind_flash_timer: 0.0,
+            damage_vignette_timer: 0.0,
             respawn_fade_timer: 0.0,
             squash_spring: Spring1D::default(),
             lean_spring: Spring1D::default(),
@@ -170,6 +176,8 @@ impl Player {
             dash_blend: 0.0,
             mantle_blend: 0.0,
             mantle_progress: 0.0,
+            bind_blend: 0.0,
+            bind_progress: 0.0,
             skid_timer: 0.0,
             skid_dust_timer: 0.0,
             breath_time: 0.0,
@@ -233,6 +241,7 @@ impl Player {
         self.rosaries = 0;
         self.mask_shake_timer = 0.0;
         self.bind_flash_timer = 0.0;
+        self.damage_vignette_timer = 0.0;
         self.respawn_fade_timer = 0.0;
     }
 
@@ -281,19 +290,27 @@ impl Player {
             }
         }
 
-        // Bind / Heal (Silksong spool mechanic: 60 silk -> +1 ivory mask)
+        // Bind / Heal channel (Silksong spool mechanic: 0.75s channel -> 60 silk -> +1 ivory mask)
         if input.bind_pressed
             && self.silk >= 60.0
             && self.hp < self.max_hp
-            && !matches!(self.locomotion, LocomotionState::HurtStun { .. })
+            && matches!(
+                self.locomotion,
+                LocomotionState::Grounded
+                    | LocomotionState::Airborne
+                    | LocomotionState::WallSlide { .. }
+            )
         {
             input.bind_pressed = false;
-            self.silk = (self.silk - 60.0).max(0.0);
-            self.hp = (self.hp + 1).min(self.max_hp);
-            self.bind_flash_timer = 0.45;
-            self.scale_x = 0.84;
-            self.scale_y = 1.18;
-            events.push(PlayerEvent::BoundHeal {
+            self.locomotion = LocomotionState::Binding {
+                timer: 0.0,
+                duration: 0.75,
+            };
+            self.action = ActionState::Ready;
+            self.vx *= 0.25;
+            self.vy = 0.0;
+            self.bind_progress = 0.0;
+            events.push(PlayerEvent::BindStarted {
                 x: self.aabb.center_x(),
                 y: self.aabb.center_y(),
             });
@@ -302,8 +319,15 @@ impl Player {
         // Spike body hazard check
         let hurtbox = self.aabb.inset(3.0, 4.0);
         if self.invuln_timer <= 0.0 && grid.overlaps_spike(&hurtbox) {
+            if matches!(self.locomotion, LocomotionState::Binding { .. }) {
+                events.push(PlayerEvent::BindInterrupted {
+                    x: self.aabb.center_x(),
+                    y: self.aabb.center_y(),
+                });
+            }
             self.hp -= 1;
-            self.mask_shake_timer = 0.38;
+            self.mask_shake_timer = 0.42;
+            self.damage_vignette_timer = 0.45;
             events.push(PlayerEvent::Hurt {
                 x: self.aabb.center_x(),
                 y: self.aabb.center_y(),
@@ -313,30 +337,34 @@ impl Player {
                 events.push(PlayerEvent::FullDeathRespawn);
             } else {
                 self.trigger_hazard_respawn();
+                self.invuln_timer = 1.0;
             }
             request_hitstop = true;
         }
 
-        // Enemy contact hazard (PatrolBeetle & CavernWasp)
+        // Enemy contact & active melee attack hitbox hazard
         if self.invuln_timer <= 0.0 {
             for e in enemies.iter() {
-                if !e.alive
-                    || !matches!(
-                        e.kind,
-                        crate::enemy::EnemyKind::PatrolBeetle
-                            | crate::enemy::EnemyKind::CavernWasp
-                    )
-                {
+                if !e.is_hazardous() {
                     continue;
                 }
-                if hurtbox.overlaps(&e.aabb.inset(3.0, 3.0)) {
+                let hit_body = hurtbox.overlaps(&e.aabb.inset(3.0, 3.0));
+                let hit_attack = e.attack_hitbox().is_some_and(|ab| hurtbox.overlaps(&ab));
+                if hit_body || hit_attack {
+                    if matches!(self.locomotion, LocomotionState::Binding { .. }) {
+                        events.push(PlayerEvent::BindInterrupted {
+                            x: self.aabb.center_x(),
+                            y: self.aabb.center_y(),
+                        });
+                    }
                     let knock_dir = if self.aabb.center_x() < e.aabb.center_x() {
                         -1.0
                     } else {
                         1.0
                     };
                     self.hp -= 1;
-                    self.mask_shake_timer = 0.38;
+                    self.mask_shake_timer = 0.42;
+                    self.damage_vignette_timer = 0.48;
                     events.push(PlayerEvent::Hurt {
                         x: self.aabb.center_x(),
                         y: self.aabb.center_y(),
@@ -347,10 +375,11 @@ impl Player {
                     } else {
                         self.vx = knock_dir * 320.0;
                         self.vy = -340.0;
-                        self.locomotion = LocomotionState::HurtStun { timer: 0.16 };
+                        self.locomotion = LocomotionState::HurtStun { timer: 0.18 };
                         self.action = ActionState::Ready;
-                        self.invuln_timer = 0.85;
+                        self.invuln_timer = 1.0;
                         self.hit_flash_timer = 0.22;
+                        self.squash_spring.val = -0.22;
                         self.scale_x = 1.25;
                         self.scale_y = 0.78;
                     }
@@ -381,12 +410,19 @@ impl Player {
             self.mantle_progress = 0.0;
             0.0
         };
+        let target_bind = if matches!(self.locomotion, LocomotionState::Binding { .. }) {
+            1.0
+        } else {
+            self.bind_progress = 0.0;
+            0.0
+        };
         let blend_k = (dt * 18.0).clamp(0.0, 1.0);
         self.run_blend += (target_run - self.run_blend) * blend_k;
         self.air_blend += (target_air - self.air_blend) * blend_k;
         self.wall_blend += (target_wall - self.wall_blend) * blend_k;
         self.dash_blend += (target_dash - self.dash_blend) * (dt * 24.0).clamp(0.0, 1.0);
         self.mantle_blend += (target_mantle - self.mantle_blend) * (dt * 26.0).clamp(0.0, 1.0);
+        self.bind_blend += (target_bind - self.bind_blend) * (dt * 20.0).clamp(0.0, 1.0);
 
         self.skid_timer = (self.skid_timer - dt).max(0.0);
         self.skid_dust_timer = (self.skid_dust_timer - dt).max(0.0);
@@ -440,9 +476,11 @@ impl Player {
         self.lean_spring.reset(0.0);
         self.mantle_blend = 0.0;
         self.mantle_progress = 0.0;
+        self.bind_blend = 0.0;
+        self.bind_progress = 0.0;
         self.skid_timer = 0.0;
         self.slash_anticipation = 0.0;
-        self.invuln_timer = 0.75;
+        self.invuln_timer = 1.0;
         self.hit_flash_timer = 0.25;
         self.scale_x = 0.75;
         self.scale_y = 1.3;
@@ -463,6 +501,7 @@ impl Player {
         self.slash_arc_timer = (self.slash_arc_timer - dt).max(0.0);
         self.mask_shake_timer = (self.mask_shake_timer - dt).max(0.0);
         self.bind_flash_timer = (self.bind_flash_timer - dt).max(0.0);
+        self.damage_vignette_timer = (self.damage_vignette_timer - dt).max(0.0);
         self.respawn_fade_timer = (self.respawn_fade_timer - dt).max(0.0);
     }
 

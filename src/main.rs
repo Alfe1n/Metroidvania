@@ -16,7 +16,7 @@ use core::input::InputState;
 use core::timestep::{SimClock, FIXED_DT};
 use core::tuning::TuningParams;
 use debug::overlay::DebugOverlay;
-use enemy::EnemyKind;
+use enemy::{EnemyKind, EnemyPool};
 use level::transition::TransitionController;
 use level::world_graph::WorldGraph;
 use player::combat::slash_hitbox;
@@ -25,6 +25,7 @@ use player::{Player, PlayerEvent};
 use render::bloom::BloomRenderer;
 use render::camera::GameCamera;
 use render::color_grading::{ColorGradeParams, ColorGradingRenderer};
+use render::enemies::{build_enemies_pbr_mesh, draw_enemies_overlays};
 use render::instancing::{FoliageWakeSim, InstancedEnvironment};
 use render::pbr::PbrArenaRenderer;
 use render::player::{
@@ -35,10 +36,11 @@ use render::textures::GameTextures;
 use render::volumetric::VolumetricRenderer;
 use render::water::{WaterRenderer, WaterWaveSim, WAVE_COLS};
 use render::world::{
-    draw_arena_overlays, draw_detailed_enemies, draw_foreground_depth, draw_parallax_backdrop,
-    draw_transition_gates,
+    draw_arena_overlays, draw_foreground_depth, draw_parallax_backdrop, draw_transition_gates,
 };
-use ui::hud::{draw_silksong_hud, draw_transition_overlay, TitleCard, WorldMinimap};
+use ui::hud::{
+    draw_damage_vignette, draw_silksong_hud, draw_transition_overlay, TitleCard, WorldMinimap,
+};
 use vfx::particles::ParticleSystem;
 use vfx::slash::{draw_slash_arc, CombatLight};
 use vfx::verlet::VerletCape;
@@ -64,7 +66,8 @@ async fn main() {
     let init_spawn = init_room.spawn_point("default");
     let mut grid = init_room.grid.clone();
     let mut safe_points = init_room.safe_points.clone();
-    let mut enemies = init_room.enemies.clone();
+    let mut enemy_pool = EnemyPool::new();
+    enemy_pool.spawn_room(&init_room.enemy_spawns);
     let mut gates = init_room.gates.clone();
     let mut world_w = grid.world_width();
     let mut world_h = grid.world_height();
@@ -76,6 +79,7 @@ async fn main() {
     let mut instanced = InstancedEnvironment::new(&grid);
     let mut pbr_arena = PbrArenaRenderer::new(&grid);
     let mut char_pbr = CharacterPbrRenderer::new();
+    let mut enemy_pbr = CharacterPbrRenderer::new();
     let mut water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
     let mut volumetric = VolumetricRenderer::new(&grid);
     let bloom = BloomRenderer::new(scene_rt.texture.raw_miniquad_id());
@@ -108,8 +112,10 @@ async fn main() {
     let mut pending_area_name: Option<&'static str> = None;
 
     let mut events = Vec::with_capacity(16);
+    let mut enemy_events = Vec::with_capacity(16);
     let mut dash_ghost_timer = 0.0f32;
     let mut foliage_wake_timer = 0.0f32;
+    let mut bind_thread_timer = 0.0f32;
     let mut time_sec = 0.0f32;
     let mut combat_light = CombatLight::default();
     let mut hit_screen_flash = 0.0f32;
@@ -144,7 +150,7 @@ async fn main() {
             let sp = r0.spawn_point("default");
             grid = r0.grid.clone();
             safe_points = r0.safe_points.clone();
-            enemies = r0.enemies.clone();
+            enemy_pool.spawn_room(&r0.enemy_spawns);
             gates = r0.gates.clone();
             world_w = grid.world_width();
             world_h = grid.world_height();
@@ -183,7 +189,7 @@ async fn main() {
                     let sp = nr.spawn_point(spawn_id);
                     grid = nr.grid.clone();
                     safe_points = nr.safe_points.clone();
-                    enemies = nr.enemies.clone();
+                    enemy_pool.spawn_room(&nr.enemy_spawns);
                     gates = nr.gates.clone();
                     world_w = grid.world_width();
                     world_h = grid.world_height();
@@ -255,14 +261,33 @@ async fn main() {
                 FIXED_DT,
                 &mut input,
                 &grid,
-                &mut enemies,
+                enemy_pool.as_mut_slice(),
                 &safe_points,
                 &tuning,
                 &mut events,
             );
 
-            for e in &mut enemies {
-                e.update_sim(FIXED_DT, &grid);
+            enemy_events.clear();
+            enemy_pool.update_sim(
+                FIXED_DT,
+                &grid,
+                (player.aabb.center_x(), player.aabb.center_y()),
+                &mut enemy_events,
+            );
+            for ee in enemy_events.drain(..) {
+                match ee {
+                    enemy::EnemyEvent::TelegraphAlert { x, y, .. } => {
+                        audio.play_telegraph();
+                        combat_light.trigger(x, y, [1.0, 0.56, 0.28], 4.2, 220.0, 0.20);
+                    }
+                    enemy::EnemyEvent::AttackStrike { x, y, kind, .. } => {
+                        audio.play_slash();
+                        if kind == EnemyKind::MossboundHusk {
+                            particles.spawn_dust(x, y + 18.0, 6, 95.0);
+                            camera.add_shake(0.16, vec2(0.0, 1.0));
+                        }
+                    }
+                }
             }
 
             // Process gameplay events into audio, VFX, camera shake, combat lights, and cape impulses
@@ -342,7 +367,7 @@ async fn main() {
                         foliage_wakes.push_wake(px + ox, py + oy, fdir, 22.0, 92.0);
                         combat_light.trigger(px + ox, py + oy, [1.0, 0.94, 0.88], 4.6, 260.0, 0.14);
                     }
-                    PlayerEvent::HitEnemy { x, y, dir, killed } => {
+                    PlayerEvent::HitEnemy { x, y, dir, killed, kind } => {
                         if killed {
                             audio.play_kill();
                             kill_hit = true;
@@ -357,6 +382,12 @@ async fn main() {
                         };
                         camera.add_shake(if killed { 0.72 } else { 0.46 }, shake_vec);
                         particles.spawn_white_hit_impact(x, y, dir, killed);
+                        particles.spawn_chitin_burst(
+                            x,
+                            y,
+                            kind == EnemyKind::SporeWasp,
+                            killed || kind == EnemyKind::MossboundHusk,
+                        );
                         combat_light.trigger(
                             x,
                             y,
@@ -396,6 +427,15 @@ async fn main() {
                             player.facing,
                         );
                     }
+                    PlayerEvent::BindStarted { x, y } => {
+                        audio.play_bind_channel();
+                        particles.spawn_bind_threads(x, y);
+                        bind_thread_timer = 0.06;
+                        combat_light.trigger(x, y, [1.0, 0.96, 0.88], 4.8, 250.0, 0.26);
+                    }
+                    PlayerEvent::BindInterrupted { x, y } => {
+                        particles.spawn_hit_sparks(x, y, 8, Color::new(1.0, 0.35, 0.40, 1.0));
+                    }
                     PlayerEvent::BoundHeal { x, y } => {
                         audio.play_bind();
                         camera.add_shake(0.18, vec2(0.0, -1.0));
@@ -404,9 +444,7 @@ async fn main() {
                         combat_light.trigger(x, y, [1.0, 0.98, 0.92], 9.0, 380.0, 0.32);
                     }
                     PlayerEvent::FullDeathRespawn => {
-                        for e in &mut enemies {
-                            e.reset();
-                        }
+                        enemy_pool.reset_all();
                         cape.reset(
                             vec2(player.aabb.center_x(), player.aabb.y + 15.0),
                             player.facing,
@@ -417,7 +455,6 @@ async fn main() {
                             world_w,
                             world_h,
                         );
-                        title_card.trigger();
                     }
                     PlayerEvent::WaterSplash { x, y, entering, speed } => {
                         audio.play_water_splash(entering, speed);
@@ -468,6 +505,14 @@ async fn main() {
             foliage_wakes.step_fixed(FIXED_DT);
             water_waves.step_fixed(FIXED_DT);
 
+            if matches!(player.locomotion, LocomotionState::Binding { .. }) {
+                bind_thread_timer -= FIXED_DT;
+                if bind_thread_timer <= 0.0 {
+                    bind_thread_timer = 0.085;
+                    particles.spawn_bind_threads(player.aabb.center_x(), player.aabb.center_y());
+                }
+            }
+
             if matches!(player.locomotion, LocomotionState::Dash { .. }) {
                 particles.push_dash_ribbon(player.aabb.center_x(), player.aabb.center_y());
                 foliage_wakes.push_wake(
@@ -514,9 +559,7 @@ async fn main() {
         // Visual & VFX updates ALWAYS run (even during hitstop); springs/cloth/waves run at 120Hz above
         player.update_visuals(frame_dt, &tuning);
         title_card.update(frame_dt);
-        for e in &mut enemies {
-            e.update_vfx_timers(frame_dt);
-        }
+        enemy_pool.update_vfx_timers(frame_dt);
         combat_light.update(frame_dt, clock.in_hitstop());
         hit_screen_flash = (hit_screen_flash - frame_dt * 12.0).max(0.0);
         particles.update(if clock.in_hitstop() {
@@ -586,7 +629,8 @@ async fn main() {
         light_col[0] = [1.0, 0.88, 0.78, 2.3 * hero_boost];
 
         // Select 4 nearest Silken Bell-Lanterns to the hero for dynamic PBR point lights across the whole cavern
-        let mut orb_candidates: Vec<(f32, &enemy::Enemy)> = enemies
+        let mut orb_candidates: Vec<(f32, &enemy::Enemy)> = enemy_pool
+            .as_slice()
             .iter()
             .filter(|e| e.kind == EnemyKind::PogoOrb)
             .map(|e| {
@@ -621,7 +665,17 @@ async fn main() {
         );
         draw_arena_overlays(&grid, time_sec, &textures, debug.show_intgrid);
         draw_transition_gates(&gates, time_sec, &textures);
-        draw_detailed_enemies(&enemies, time_sec, &textures, debug.show_hitboxes);
+        draw_enemies_overlays(enemy_pool.as_slice(), time_sec, &textures, debug.show_hitboxes);
+        build_enemies_pbr_mesh(&mut enemy_pbr.mesh, enemy_pool.as_slice(), time_sec);
+        enemy_pbr.draw(
+            rt_pass,
+            rt_mvp,
+            rt_vp,
+            time_sec,
+            debug.pbr_debug_mode,
+            &light_pos,
+            &light_col,
+        );
 
         particles.draw_ghosts();
         instanced.draw_foliage(
@@ -728,6 +782,7 @@ async fn main() {
                 ..Default::default()
             },
         );
+        draw_damage_vignette(player.damage_vignette_timer);
 
         if player.respawn_fade_timer > 0.0 {
             let a = (player.respawn_fade_timer / 0.55).clamp(0.0, 1.0);
@@ -748,7 +803,7 @@ async fn main() {
         if input.gamepad_connected {
             mm_y += 30.0;
         }
-        minimap.draw(&world, room_idx, &grid, &player, &enemies, time_sec, mm_y);
+        minimap.draw(&world, room_idx, &grid, &player, enemy_pool.as_slice(), time_sec, mm_y);
         title_card.draw();
         draw_transition_overlay(
             transition.fade_alpha(),

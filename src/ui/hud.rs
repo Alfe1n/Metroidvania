@@ -227,6 +227,25 @@ pub fn draw_silksong_hud(player: &Player, time_sec: f32, tex: &GameTextures) {
     draw_circle_lines(sx, sy, outer_r - 5.0, 1.2, Color::new(0.55, 0.56, 0.62, 0.75));
     draw_circle_lines(sx, sy, 6.0, 1.4, Color::new(0.94, 0.91, 0.86, 0.85));
 
+    // Active Binding spool channel ring
+    if player.bind_blend > 0.05 {
+        let bp = player.bind_progress.clamp(0.0, 1.0);
+        let segs = 20;
+        let max_seg = ((segs as f32) * bp).ceil() as usize;
+        for i in 0..max_seg {
+            let a0 = -PI * 0.5 + (i as f32 / segs as f32) * TAU;
+            let a1 = -PI * 0.5 + ((i + 1) as f32 / segs as f32) * TAU;
+            draw_line(
+                sx + a0.cos() * (outer_r + 5.0),
+                sy + a0.sin() * (outer_r + 5.0),
+                sx + a1.cos() * (outer_r + 5.0),
+                sy + a1.sin() * (outer_r + 5.0),
+                3.0,
+                Color::new(1.0, 0.96, 0.86, 0.95),
+            );
+        }
+    }
+
     let bar_x = sx + outer_r + 6.0;
     let bar_y = sy + 14.0;
     let bar_w = 152.0;
@@ -323,6 +342,27 @@ pub fn draw_silksong_hud(player: &Player, time_sec: f32, tex: &GameTextures) {
         18.0,
         Color::new(0.96, 0.94, 0.90, 0.95),
     );
+}
+
+/// Layered crimson screen-edge vignette when the player loses a Mask.
+pub fn draw_damage_vignette(timer: f32) {
+    if timer <= 0.005 {
+        return;
+    }
+    let alpha = (timer / 0.48).clamp(0.0, 1.0).powf(1.4) * 0.48;
+    let sw = screen_width();
+    let sh = screen_height();
+    let layers = 4;
+    for i in 0..layers {
+        let t = (i + 1) as f32 / layers as f32;
+        let thick = 24.0 + t * 52.0;
+        let a = alpha * (1.0 - t * 0.62) * 0.62;
+        let col = Color::new(0.76, 0.06, 0.12, a);
+        draw_rectangle(0.0, 0.0, sw, thick, col);
+        draw_rectangle(0.0, sh - thick, sw, thick, col);
+        draw_rectangle(0.0, thick, thick, (sh - thick * 2.0).max(0.0), col);
+        draw_rectangle(sw - thick, thick, thick, (sh - thick * 2.0).max(0.0), col);
+    }
 }
 
 /// Multi-room World Minimap tracking visited rooms, connector doorways, and per-room fog-of-war.
