@@ -31,6 +31,7 @@ use render::color_grading::{ColorGradeParams, ColorGradingRenderer};
 use render::enemies::{build_enemies_pbr_mesh, draw_enemies_overlays};
 use render::instancing::{FoliageWakeSim, InstancedEnvironment};
 use render::interactables::{build_interactables_pbr_mesh, draw_interactables_overlays};
+use render::parallax::ParallaxRenderer;
 use render::pbr::PbrArenaRenderer;
 use render::player::{
     build_silk_knight_mesh, compute_needle_pommel, draw_player_aura, PlayerVisualSnapshot,
@@ -39,9 +40,7 @@ use render::player_pbr::CharacterPbrRenderer;
 use render::textures::GameTextures;
 use render::volumetric::VolumetricRenderer;
 use render::water::{WaterRenderer, WaterWaveSim, WAVE_COLS};
-use render::world::{
-    draw_arena_overlays, draw_foreground_depth, draw_parallax_backdrop, draw_transition_gates,
-};
+use render::world::{draw_arena_overlays, draw_transition_gates};
 use ui::hud::{
     draw_damage_vignette, draw_lore_overlay, draw_silksong_hud, draw_transition_overlay, TitleCard,
     WorldMinimap,
@@ -87,6 +86,7 @@ async fn main() {
     let composite_rt = render_target(1280, 720);
     composite_rt.texture.set_filter(FilterMode::Linear);
     let mut instanced = InstancedEnvironment::new(&grid);
+    let mut parallax = ParallaxRenderer::new(world_w, world_h, init_room.biome_grade_id);
     let mut pbr_arena = PbrArenaRenderer::new(&grid);
     let mut char_pbr = CharacterPbrRenderer::new();
     let mut enemy_pbr = CharacterPbrRenderer::new();
@@ -176,6 +176,7 @@ async fn main() {
             world_w = grid.world_width();
             world_h = grid.world_height();
             pbr_arena.rebuild(&grid);
+            parallax.rebuild(world_w, world_h, r0.biome_grade_id);
             instanced.rebuild(&grid);
             water.rebuild(&grid);
             volumetric.rebuild(&grid);
@@ -222,6 +223,7 @@ async fn main() {
 
                     // Explicit leak-free GPU instance/occlusion rebuild under full black fade
                     pbr_arena.rebuild(&grid);
+                    parallax.rebuild(world_w, world_h, nr.biome_grade_id);
                     instanced.rebuild(&grid);
                     water.rebuild(&grid);
                     volumetric.rebuild(&grid);
@@ -798,7 +800,7 @@ async fn main() {
             light_col[4] = c_col;
         }
 
-        draw_parallax_backdrop(&camera, world_w, world_h, time_sec, &textures);
+        parallax.draw_backdrop(rt_pass, rt_mvp, rt_vp, camera.pos.x, time_sec);
         instanced.draw_spores(rt_pass, rt_mvp, rt_vp, time_sec, world_w, world_h);
         pbr_arena.draw(
             rt_pass,
@@ -806,6 +808,7 @@ async fn main() {
             rt_vp,
             time_sec,
             debug.pbr_debug_mode,
+            cur_biome,
             &light_pos,
             &light_col,
         );
@@ -904,7 +907,6 @@ async fn main() {
 
         particles.draw_particles();
         combat_light.draw_world_flare(&textures);
-        draw_foreground_depth(&camera, world_w, world_h, time_sec);
 
         if debug.show_hitboxes {
             draw_debug_hitboxes(&player);
@@ -930,6 +932,7 @@ async fn main() {
             player.in_water,
             player.vx,
         );
+        parallax.draw_foreground(Some(comp_pass), rt_mvp, rt_vp, camera.pos.x, time_sec);
         if debug.enable_volumetric {
             volumetric.apply(
                 Some(comp_pass),

@@ -34,6 +34,9 @@ pub struct PbrTileInstance {
     pub uv_rect: [f32; 4],
     /// `[r, g, b, interior_ao]`
     pub tint_ao: [f32; 4],
+    /// `[mask_8bit, wetness, tile_kind_id, depth_factor]`
+    /// `tile_kind_id`: `0.0` organic world-space Solid stone, `1.0` OneWay silk, `2.0` Spike iron.
+    pub mask_wet: [f32; 4],
 }
 
 #[repr(C)]
@@ -66,18 +69,44 @@ attribute vec2 a_local;
 attribute vec4 i_rect;
 attribute vec4 i_uv_rect;
 attribute vec4 i_tint_ao;
+attribute vec4 i_mask_wet;
 
 uniform mat4 u_mvp;
 
 varying vec2 v_uv;
 varying vec2 v_world;
 varying vec4 v_tint_ao;
+varying vec4 v_mask_wet;
+varying vec2 v_tile_pos;
+varying float v_has_moss;
+
+float has_bit(float mask, float bit_val) {
+    return floor(mod(floor((mask + 0.5) / bit_val), 2.0));
+}
 
 void main() {
-    vec2 world = i_rect.xy + a_local * i_rect.zw;
+    float is_solid = step(i_mask_wet.z, 0.5);
+    float top_air = has_bit(i_mask_wet.x, 1.0);
+    float bot_air = has_bit(i_mask_wet.x, 2.0);
+    float left_air = has_bit(i_mask_wet.x, 4.0);
+    float right_air = has_bit(i_mask_wet.x, 8.0);
+
+    float pad_l = left_air * 5.0 * is_solid;
+    float pad_r = right_air * 5.0 * is_solid;
+    float pad_t = top_air * 5.5 * is_solid;
+    float pad_b = bot_air * 7.0 * is_solid;
+
+    vec2 local_px = vec2(
+        mix(-pad_l, i_rect.z + pad_r, a_local.x),
+        mix(-pad_t, i_rect.w + pad_b, a_local.y)
+    );
+    vec2 world = i_rect.xy + local_px;
     v_world = world;
+    v_tile_pos = local_px / max(i_rect.zw, vec2(1.0));
     v_uv = i_uv_rect.xy + a_local * i_uv_rect.zw;
     v_tint_ao = i_tint_ao;
+    v_mask_wet = i_mask_wet;
+    v_has_moss = step(0.45, i_uv_rect.y);
     gl_Position = u_mvp * vec4(world, 0.0, 1.0);
 }
 "#;
@@ -89,7 +118,7 @@ uniform sampler2D u_albedo;
 uniform sampler2D u_normal;
 uniform sampler2D u_orm;
 
-uniform vec4 u_meta; // [time_sec, debug_mode, 0, 0]
+uniform vec4 u_meta; // [time_sec, debug_mode, biome_id, 0]
 uniform vec4 u_lpos0;
 uniform vec4 u_lpos1;
 uniform vec4 u_lpos2;
@@ -104,8 +133,39 @@ uniform vec4 u_lcol4;
 varying vec2 v_uv;
 varying vec2 v_world;
 varying vec4 v_tint_ao;
+varying vec4 v_mask_wet;
+varying vec2 v_tile_pos;
+varying float v_has_moss;
 
 const float PI = 3.14159265;
+
+float has_bit(float mask, float bit_val) {
+    return floor(mod(floor((mask + 0.5) / bit_val), 2.0));
+}
+
+float w_hash(vec2 p) {
+    vec2 q = mod(p, 256.0);
+    return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float w_noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = w_hash(i);
+    float b = w_hash(i + vec2(1.0, 0.0));
+    float c = w_hash(i + vec2(0.0, 1.0));
+    float d = w_hash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float w_fbm(vec2 p) {
+    float v = 0.0;
+    v += 0.55 * w_noise(p);
+    v += 0.30 * w_noise(p * 2.07 + vec2(13.1, 7.4));
+    v += 0.15 * w_noise(p * 4.13 + vec2(-5.2, 19.3));
+    return v;
+}
 
 float distribution_ggx(float ndoth, float roughness) {
     float a = roughness * roughness;
@@ -179,62 +239,188 @@ vec3 eval_point_light(
 }
 
 void main() {
-    vec4 alb_s = texture2D(u_albedo, v_uv);
-    if (alb_s.a < 0.02) {
-        discard;
-    }
+    float alpha = 1.0;
+    vec3 albedo_srgb;
+    vec3 n;
+    float ao;
+    float roughness;
+    float metallic;
+    float rim_boost = 0.0;
+    vec3 rim_col = vec3(0.62, 0.90, 0.78);
 
-    vec3 n_enc = texture2D(u_normal, v_uv).rgb;
-    vec3 orm = texture2D(u_orm, v_uv).rgb;
+    if (v_mask_wet.z < 0.5) {
+        float mask = v_mask_wet.x;
+        float top_air = has_bit(mask, 1.0);
+        float bot_air = has_bit(mask, 2.0);
+        float left_air = has_bit(mask, 4.0);
+        float right_air = has_bit(mask, 8.0);
+        float tl_air = has_bit(mask, 16.0);
+        float tr_air = has_bit(mask, 32.0);
+        float bl_air = has_bit(mask, 64.0);
+        float br_air = has_bit(mask, 128.0);
+        float biome = u_meta.z;
+
+        vec2 tp = v_tile_pos;
+        float edge_n = w_fbm(v_world * vec2(0.055, 0.045));
+        float lip_n = w_noise(vec2(v_world.x * 0.09, 3.7));
+        float stal_n = pow(max(w_noise(vec2(v_world.x * 0.14, 17.3)), 0.0), 1.8);
+
+        float top_bound = top_air * (-(0.025 + lip_n * 0.055) - v_has_moss * (0.04 + lip_n * 0.04));
+        float bot_bound = 1.0 + bot_air * (0.03 + stal_n * 0.14);
+        float left_bound = left_air * (0.025 - edge_n * 0.095);
+        float right_bound = 1.0 - right_air * (0.025 - edge_n * 0.095);
+
+        if (tp.y < top_bound || tp.y > bot_bound || tp.x < left_bound || tp.x > right_bound) {
+            discard;
+        }
+
+        float cr = 0.16 + (edge_n - 0.5) * 0.05;
+        if (top_air > 0.5 && left_air > 0.5 && tp.x < cr && tp.y < cr) {
+            if (length(tp - vec2(cr, cr)) > cr + 0.02) discard;
+        }
+        if (top_air > 0.5 && right_air > 0.5 && tp.x > 1.0 - cr && tp.y < cr) {
+            if (length(tp - vec2(1.0 - cr, cr)) > cr + 0.02) discard;
+        }
+        if (bot_air > 0.5 && left_air > 0.5 && tp.x < cr && tp.y > 1.0 - cr) {
+            if (length(tp - vec2(cr, 1.0 - cr)) > cr + 0.02) discard;
+        }
+        if (bot_air > 0.5 && right_air > 0.5 && tp.x > 1.0 - cr && tp.y > 1.0 - cr) {
+            if (length(tp - vec2(1.0 - cr, 1.0 - cr)) > cr + 0.02) discard;
+        }
+
+        float s1 = w_fbm(v_world * vec2(0.015, 0.038));
+        float s2 = w_fbm(v_world * 0.072 + vec2(4.2, -1.7));
+        float crack_raw = abs(w_fbm(v_world * vec2(0.026, 0.022) + vec2(s1 * 0.85, -s1 * 0.45)) - 0.5);
+        float crack_w = (biome >= 3.5) ? 0.042 : 0.030;
+        float crack = smoothstep(0.004, crack_w, crack_raw);
+
+        float strata_band = sin(v_world.y * 0.068 + s1 * 4.5) * 0.5 + 0.5;
+        vec3 rock_lo;
+        vec3 rock_hi;
+        vec3 moss_lo;
+        vec3 moss_hi;
+        if (biome >= 1.5 && biome < 3.5) {
+            rock_lo = vec3(0.24, 0.21, 0.16);
+            rock_hi = vec3(0.40, 0.35, 0.26);
+            moss_lo = vec3(0.20, 0.38, 0.15);
+            moss_hi = vec3(0.44, 0.62, 0.24);
+            rim_col = vec3(0.96, 0.84, 0.54);
+        } else if (biome >= 3.5) {
+            rock_lo = vec3(0.11, 0.12, 0.15);
+            rock_hi = vec3(0.27, 0.26, 0.31);
+            moss_lo = vec3(0.46, 0.44, 0.40);
+            moss_hi = vec3(0.70, 0.67, 0.60);
+            rim_col = vec3(0.78, 0.76, 0.86);
+        } else {
+            rock_lo = vec3(0.10, 0.13, 0.13);
+            rock_hi = vec3(0.22, 0.24, 0.20);
+            moss_lo = vec3(0.10, 0.31, 0.14);
+            moss_hi = vec3(0.28, 0.58, 0.24);
+            rim_col = vec3(0.56, 0.88, 0.72);
+        }
+
+        albedo_srgb = mix(rock_lo, rock_hi, clamp(s1 * 0.65 + s2 * 0.35 + strata_band * 0.15 - 0.1, 0.0, 1.0));
+        albedo_srgb *= mix(0.32, 1.0, crack);
+        roughness = clamp(0.78 + s2 * 0.16 - (1.0 - crack) * 0.12, 0.52, 0.96);
+        metallic = 0.05;
+        ao = mix(1.0, 0.44, v_mask_wet.w) * mix(0.46, 1.0, crack);
+
+        if (top_air > 0.5 && v_has_moss > 0.5) {
+            float cap_d = 0.18 + w_fbm(vec2(v_world.x * 0.055, 2.3)) * 0.28;
+            if (tp.y < cap_d) {
+                float mt = smoothstep(cap_d, cap_d - 0.10, tp.y);
+                float sunlit = clamp(1.0 - tp.y / max(cap_d, 0.01), 0.0, 1.0);
+                vec3 mcol = mix(moss_lo, moss_hi, sunlit * 0.75 + s2 * 0.25);
+                albedo_srgb = mix(albedo_srgb, mcol, mt);
+                roughness = mix(roughness, 0.62, mt);
+                ao = mix(ao, 0.82 + sunlit * 0.18, mt);
+            } else if (tp.y < cap_d + 0.14) {
+                float sh = 1.0 - (tp.y - cap_d) / 0.14;
+                ao *= (1.0 - sh * 0.42);
+            }
+        }
+
+        float c_tl = (1.0 - top_air) * (1.0 - left_air) * tl_air * clamp(1.0 - length(tp) * 2.1, 0.0, 1.0);
+        float c_tr = (1.0 - top_air) * (1.0 - right_air) * tr_air * clamp(1.0 - length(tp - vec2(1.0, 0.0)) * 2.1, 0.0, 1.0);
+        float c_bl = (1.0 - bot_air) * (1.0 - left_air) * bl_air * clamp(1.0 - length(tp - vec2(0.0, 1.0)) * 2.1, 0.0, 1.0);
+        float c_br = (1.0 - bot_air) * (1.0 - right_air) * br_air * clamp(1.0 - length(tp - vec2(1.0, 1.0)) * 2.1, 0.0, 1.0);
+        ao *= (1.0 - max(max(c_tl, c_tr), max(c_bl, c_br)) * 0.48);
+
+        if (bot_air > 0.5 && tp.y > 0.65) {
+            ao *= (1.0 - smoothstep(0.65, 1.0, tp.y) * 0.36);
+        }
+
+        float wet = clamp(v_mask_wet.y * (0.65 + 0.55 * w_noise(v_world * 0.04)), 0.0, 1.0);
+        albedo_srgb *= mix(1.0, 0.58, wet);
+        roughness = mix(roughness, 0.19, wet);
+
+        float nx_r = w_fbm((v_world + vec2(3.0, 0.0)) * vec2(0.055, 0.048));
+        float ny_d = w_fbm((v_world + vec2(0.0, 3.0)) * vec2(0.055, 0.048));
+        float base_n = w_fbm(v_world * vec2(0.055, 0.048));
+        vec3 bevel = vec3(
+            right_air * smoothstep(0.70, 1.0, tp.x) - left_air * smoothstep(0.30, 0.0, tp.x),
+            bot_air * smoothstep(0.70, 1.0, tp.y) - top_air * smoothstep(0.28, 0.0, tp.y),
+            0.0
+        ) * 0.62;
+        n = normalize(vec3((base_n - nx_r) * 4.2, (base_n - ny_d) * 4.2, 1.0) + bevel);
+
+        rim_boost = max(
+            top_air * smoothstep(0.24, 0.0, tp.y) * 0.42,
+            max(left_air * smoothstep(0.20, 0.0, tp.x), right_air * smoothstep(0.80, 1.0, tp.x)) * 0.24
+        );
+    } else {
+        vec4 alb_s = texture2D(u_albedo, v_uv);
+        if (alb_s.a < 0.02) {
+            discard;
+        }
+        albedo_srgb = alb_s.rgb * v_tint_ao.rgb;
+        alpha = alb_s.a;
+        vec3 n_enc = texture2D(u_normal, v_uv).rgb;
+        vec3 orm = texture2D(u_orm, v_uv).rgb;
+        n = normalize(n_enc * 2.0 - 1.0);
+        ao = orm.r * v_tint_ao.a;
+        roughness = clamp(orm.g, 0.14, 1.0);
+        metallic = clamp(orm.b, 0.0, 1.0);
+    }
 
     float mode = u_meta.y;
     if (mode > 0.5 && mode < 1.5) {
-        gl_FragColor = vec4(alb_s.rgb * v_tint_ao.rgb, alb_s.a);
+        gl_FragColor = vec4(albedo_srgb, alpha);
         return;
     } else if (mode >= 1.5 && mode < 2.5) {
-        gl_FragColor = vec4(n_enc, alb_s.a);
+        gl_FragColor = vec4(n * 0.5 + 0.5, alpha);
         return;
     } else if (mode >= 2.5) {
-        gl_FragColor = vec4(orm, alb_s.a);
+        gl_FragColor = vec4(ao, roughness, metallic, alpha);
         return;
     }
 
-    vec3 albedo_lin = pow(alb_s.rgb * v_tint_ao.rgb, vec3(2.2));
-    vec3 n = normalize(n_enc * 2.0 - 1.0);
-    float ao = orm.r * v_tint_ao.a;
-    float roughness = clamp(orm.g, 0.14, 1.0);
-    float metallic = clamp(orm.b, 0.0, 1.0);
-
+    vec3 albedo_lin = pow(clamp(albedo_srgb, 0.0, 1.0), vec3(2.2));
     vec3 v = vec3(0.0, 0.0, 1.0);
     vec3 f0 = mix(vec3(0.04), albedo_lin, metallic);
     vec3 frag_pos = vec3(v_world, 0.0);
 
-    // Directional cavern sunlight (Y-down world: -Y points UP toward vaulted ceiling fissures)
     vec3 sun_dir = normalize(vec3(-0.34, -0.78, 0.52));
-    vec3 sun_col = vec3(0.82, 0.96, 0.84) * 1.45;
+    vec3 sun_col = vec3(0.82, 0.96, 0.84) * 1.48;
     vec3 lo = eval_light(sun_dir, sun_col, n, v, albedo_lin, roughness, metallic, f0);
 
-    // 5 dynamic point lights: Hero + 4 Silken Bell-Lanterns
     lo += eval_point_light(u_lpos0, u_lcol0, frag_pos, n, v, albedo_lin, roughness, metallic, f0);
     lo += eval_point_light(u_lpos1, u_lcol1, frag_pos, n, v, albedo_lin, roughness, metallic, f0);
     lo += eval_point_light(u_lpos2, u_lcol2, frag_pos, n, v, albedo_lin, roughness, metallic, f0);
     lo += eval_point_light(u_lpos3, u_lcol3, frag_pos, n, v, albedo_lin, roughness, metallic, f0);
     lo += eval_point_light(u_lpos4, u_lcol4, frag_pos, n, v, albedo_lin, roughness, metallic, f0);
 
-    // Hemisphere cavern ambient (warm earthy damp floor bounce, cool misty teal-sage zenith)
     float hemi = clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 amb_col = mix(vec3(0.08, 0.085, 0.065), vec3(0.18, 0.25, 0.22), hemi);
+    vec3 amb_col = mix(vec3(0.08, 0.085, 0.065), vec3(0.20, 0.28, 0.24), hemi);
     vec3 ambient = amb_col * albedo_lin * ao * (1.0 - metallic * 0.45);
-    // Subtle metallic environment reflection so forged-iron spikes & bronze clasps gleam
     vec3 env_refl = mix(vec3(0.08, 0.12, 0.14), vec3(0.38, 0.52, 0.46), pow(hemi, 2.0));
     ambient += env_refl * f0 * metallic * (1.0 - roughness) * ao * 1.15;
 
-    vec3 color = ambient + lo;
-    // Filmic-ish soft shoulder tone mapping + sRGB gamma encode
+    vec3 color = ambient + lo + rim_col * rim_boost * 0.26 * ao;
     color = color / (color + vec3(0.72));
     color = pow(max(color, vec3(0.0)), vec3(1.0 / 2.2));
 
-    gl_FragColor = vec4(color, alb_s.a);
+    gl_FragColor = vec4(color, alpha);
 }
 "#;
 
@@ -625,13 +811,53 @@ pub fn generate_pbr_tile_instances(grid: &TileGrid) -> Vec<PbrTileInstance> {
             match kind {
                 TileKind::Empty | TileKind::Water => {}
                 TileKind::Solid => {
-                    let top_air = grid.get(c as isize, r as isize - 1) == TileKind::Empty;
-                    let any_exposed = top_air
-                        || grid.get(c as isize, r as isize + 1) != TileKind::Solid
-                        || grid.get(c as isize - 1, r as isize) != TileKind::Solid
-                        || grid.get(c as isize + 1, r as isize) != TileKind::Solid;
+                    let ci = c as isize;
+                    let ri = r as isize;
+                    let top_empty = grid.get(ci, ri - 1) == TileKind::Empty;
+                    let top_air = grid.get(ci, ri - 1) != TileKind::Solid;
+                    let bot_air = grid.get(ci, ri + 1) != TileKind::Solid;
+                    let left_air = grid.get(ci - 1, ri) != TileKind::Solid;
+                    let right_air = grid.get(ci + 1, ri) != TileKind::Solid;
+                    let tl_air = grid.get(ci - 1, ri - 1) != TileKind::Solid;
+                    let tr_air = grid.get(ci + 1, ri - 1) != TileKind::Solid;
+                    let bl_air = grid.get(ci - 1, ri + 1) != TileKind::Solid;
+                    let br_air = grid.get(ci + 1, ri + 1) != TileKind::Solid;
 
-                    let slot = if top_air {
+                    let mut mask = 0u32;
+                    if top_air { mask |= 1; }
+                    if bot_air { mask |= 2; }
+                    if left_air { mask |= 4; }
+                    if right_air { mask |= 8; }
+                    if tl_air { mask |= 16; }
+                    if tr_air { mask |= 32; }
+                    if bl_air { mask |= 64; }
+                    if br_air { mask |= 128; }
+
+                    let mut wetness = 0.0f32;
+                    for dr in -2isize..=2 {
+                        for dc in -2isize..=2 {
+                            if grid.get(ci + dc, ri + dr) == TileKind::Water {
+                                let d = ((dc * dc + dr * dr) as f32).sqrt();
+                                wetness = wetness.max((1.0 - d / 2.8).clamp(0.0, 1.0));
+                            }
+                        }
+                    }
+
+                    let any_exposed = top_air || bot_air || left_air || right_air;
+                    let two_deep = !any_exposed
+                        && grid.get(ci, ri - 2) == TileKind::Solid
+                        && grid.get(ci, ri + 2) == TileKind::Solid
+                        && grid.get(ci - 2, ri) == TileKind::Solid
+                        && grid.get(ci + 2, ri) == TileKind::Solid;
+                    let depth_factor = if any_exposed {
+                        0.0
+                    } else if two_deep {
+                        1.0
+                    } else {
+                        0.5
+                    };
+
+                    let slot = if top_empty {
                         4 + ((c * 3 + r) % 2)
                     } else {
                         (c * 7 + r * 13) % 4
@@ -642,6 +868,7 @@ pub fn generate_pbr_tile_instances(grid: &TileGrid) -> Vec<PbrTileInstance> {
                         rect: [x, y, ts, ts],
                         uv_rect: slot_uv_rect(slot),
                         tint_ao: [tint, tint, tint, interior_ao],
+                        mask_wet: [mask as f32, wetness, 0.0, depth_factor],
                     });
                 }
                 TileKind::OneWay => {
@@ -649,6 +876,7 @@ pub fn generate_pbr_tile_instances(grid: &TileGrid) -> Vec<PbrTileInstance> {
                         rect: [x, y - 2.0, ts, 24.0],
                         uv_rect: slot_uv_rect(6),
                         tint_ao: [1.0, 1.0, 1.0, 1.0],
+                        mask_wet: [0.0, 0.0, 1.0, 0.0],
                     });
                 }
                 TileKind::Spike => {
@@ -656,6 +884,7 @@ pub fn generate_pbr_tile_instances(grid: &TileGrid) -> Vec<PbrTileInstance> {
                         rect: [x, y, ts, ts],
                         uv_rect: slot_uv_rect(7),
                         tint_ao: [1.0, 1.0, 1.0, 1.0],
+                        mask_wet: [0.0, 0.0, 2.0, 0.0],
                     });
                 }
             }
@@ -756,6 +985,7 @@ impl PbrArenaRenderer {
                 VertexAttribute::with_buffer("i_rect", VertexFormat::Float4, 1),
                 VertexAttribute::with_buffer("i_uv_rect", VertexFormat::Float4, 1),
                 VertexAttribute::with_buffer("i_tint_ao", VertexFormat::Float4, 1),
+                VertexAttribute::with_buffer("i_mask_wet", VertexFormat::Float4, 1),
             ],
             shader,
             PipelineParams {
@@ -785,6 +1015,7 @@ impl PbrArenaRenderer {
                 rect: [0.0, 0.0, 0.0, 0.0],
                 uv_rect: [0.0, 0.0, 0.0, 0.0],
                 tint_ao: [1.0, 1.0, 1.0, 1.0],
+                mask_wet: [0.0, 0.0, 0.0, 0.0],
             });
         }
         let mut gl = unsafe { get_internal_gl() };
@@ -808,6 +1039,7 @@ impl PbrArenaRenderer {
         viewport: (i32, i32, i32, i32),
         time_sec: f32,
         debug_mode: u8,
+        biome_id: usize,
         light_pos: &[[f32; 4]; 5],
         light_col: &[[f32; 4]; 5],
     ) {
@@ -823,7 +1055,7 @@ impl PbrArenaRenderer {
         ctx.apply_bindings(&self.bindings);
         let uniforms = PbrUniforms {
             u_mvp: mvp.to_cols_array(),
-            u_meta: [time_sec, debug_mode as f32, 0.0, 0.0],
+            u_meta: [time_sec, debug_mode as f32, biome_id as f32, 0.0],
             u_lpos0: light_pos[0],
             u_lpos1: light_pos[1],
             u_lpos2: light_pos[2],
@@ -899,5 +1131,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pbr_auto_tiling_computes_exposed_masks_and_water_wetness() {
+        let mut tiles = vec![TileKind::Empty; 10 * 6];
+        for c in 0..10 {
+            tiles[5 * 10 + c] = TileKind::Solid;
+        }
+        tiles[4 * 10 + 4] = TileKind::Solid;
+        tiles[4 * 10 + 5] = TileKind::Water;
+        let grid = TileGrid::new(10, 6, 40.0, tiles);
+        let insts = generate_pbr_tile_instances(&grid);
+
+        let ledge = insts.iter().find(|i| (i.rect[0] - 160.0).abs() < 0.1 && (i.rect[1] - 160.0).abs() < 0.1).unwrap();
+        let mask = ledge.mask_wet[0] as u32;
+        assert_ne!(mask & 1, 0, "top exposed bit must be set");
+        assert_ne!(mask & 4, 0, "left exposed bit must be set");
+        assert_ne!(mask & 8, 0, "right exposed bit must be set");
+        assert_eq!(mask & 2, 0, "bottom touches floor row 5 so bot_air must be 0");
+        assert!(ledge.mask_wet[1] > 0.5, "tile adjacent to water must have high wetness, got {}", ledge.mask_wet[1]);
+
+        let dry = insts.iter().find(|i| (i.rect[0] - 0.0).abs() < 0.1 && (i.rect[1] - 200.0).abs() < 0.1).unwrap();
+        assert_eq!(dry.mask_wet[1], 0.0, "far dry tile must have zero wetness");
     }
 }
