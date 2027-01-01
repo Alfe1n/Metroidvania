@@ -26,6 +26,8 @@ pub struct AudioBank {
     hurt: Option<Sound>,
     bind: Option<Sound>,
     bind_channel: Option<Sound>,
+    bench_rest: Option<Sound>,
+    death: Option<Sound>,
     telegraph: Option<Sound>,
     water_plunge: Option<Sound>,
     water_exit: Option<Sound>,
@@ -57,6 +59,8 @@ impl AudioBank {
             hurt: None,
             bind: None,
             bind_channel: None,
+            bench_rest: None,
+            death: None,
             telegraph: None,
             water_plunge: None,
             water_exit: None,
@@ -93,6 +97,8 @@ impl AudioBank {
         let hurt_b = synth::gen_hurt();
         let bind_b = synth::gen_bind();
         let bind_ch_b = synth::gen_bind_channel();
+        let bench_b = synth::gen_bench_rest();
+        let death_b = synth::gen_player_death();
         let tele_b = synth::gen_enemy_telegraph();
         let w_plunge_b = synth::gen_water_plunge();
         let w_exit_b = synth::gen_water_exit();
@@ -116,6 +122,8 @@ impl AudioBank {
         self.hurt = load_sound_from_bytes(&hurt_b).await.ok();
         self.bind = load_sound_from_bytes(&bind_b).await.ok();
         self.bind_channel = load_sound_from_bytes(&bind_ch_b).await.ok();
+        self.bench_rest = load_sound_from_bytes(&bench_b).await.ok();
+        self.death = load_sound_from_bytes(&death_b).await.ok();
         self.telegraph = load_sound_from_bytes(&tele_b).await.ok();
         self.water_plunge = load_sound_from_bytes(&w_plunge_b).await.ok();
         self.water_exit = load_sound_from_bytes(&w_exit_b).await.ok();
@@ -266,6 +274,14 @@ impl AudioBank {
 
     pub fn play_bind_channel(&self) {
         self.play_opt(&self.bind_channel, 0.28);
+    }
+
+    pub fn play_bench_rest(&self) {
+        self.play_opt(&self.bench_rest, 0.36);
+    }
+
+    pub fn play_death(&self) {
+        self.play_opt(&self.death, 0.44);
     }
 
     pub fn play_telegraph(&self) {

@@ -14,6 +14,16 @@ pub enum LocomotionState {
     },
     Dash { dir: i8, timer: f32 },
     Binding { timer: f32, duration: f32 },
+    Resting {
+        bench_x: f32,
+        bench_floor_y: f32,
+        seat_facing: i8,
+    },
+    Dead {
+        timer: f32,
+        duration: f32,
+        respawn_requested: bool,
+    },
     HurtStun { timer: f32 },
 }
 
@@ -26,6 +36,8 @@ impl LocomotionState {
             Self::LedgeMantle { .. } => "LedgeMantle",
             Self::Dash { .. } => "Dash",
             Self::Binding { .. } => "Binding",
+            Self::Resting { .. } => "Resting",
+            Self::Dead { .. } => "Dead",
             Self::HurtStun { .. } => "HurtStun",
         }
     }

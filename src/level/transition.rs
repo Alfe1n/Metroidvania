@@ -1,11 +1,21 @@
 use crate::physics::aabb::Aabb;
 
-use super::world_graph::TransitionGate;
+use super::world_graph::{CheckpointState, TransitionGate};
 
 const WALK_OUT_DUR: f32 = 0.30;
 const LOADING_DUR: f32 = 0.35;
 const FADE_IN_DUR: f32 = 0.32;
 const GRACE_IMMUNITY: f32 = 0.85;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SwapTarget {
+    Gate {
+        room_id: &'static str,
+        spawn_id: &'static str,
+        walk_in_dir: i8,
+    },
+    Checkpoint(CheckpointState),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TransitionState {
@@ -21,9 +31,7 @@ pub enum TransitionState {
         timer: f32,
         duration: f32,
         swapped: bool,
-        target_room: &'static str,
-        target_spawn: &'static str,
-        walk_in_dir: i8,
+        target: SwapTarget,
     },
     FadeInAndWalkIn {
         timer: f32,
@@ -109,9 +117,19 @@ impl TransitionController {
         false
     }
 
-    /// Steps the transition state machine. Returns `Some((target_room, target_spawn))` exactly once
+    /// Triggers an immediate black-curtain room swap back to the active checkpoint (Bench or initial spawn).
+    pub fn trigger_checkpoint_respawn(&mut self, checkpoint: CheckpointState) {
+        self.state = TransitionState::LoadingSwap {
+            timer: 0.0,
+            duration: LOADING_DUR,
+            swapped: false,
+            target: SwapTarget::Checkpoint(checkpoint),
+        };
+    }
+
+    /// Steps the transition state machine. Returns `Some(SwapTarget)` exactly once
     /// during `LoadingSwap` when the screen is fully black so room buffers can be swapped seamlessly.
-    pub fn step(&mut self, dt: f32) -> (Option<(&'static str, &'static str)>, bool) {
+    pub fn step(&mut self, dt: f32) -> (Option<SwapTarget>, bool) {
         if !dt.is_finite() || dt <= 0.0 {
             return (None, false);
         }
@@ -136,9 +154,11 @@ impl TransitionController {
                         timer: 0.0,
                         duration: LOADING_DUR,
                         swapped: false,
-                        target_room,
-                        target_spawn,
-                        walk_in_dir: walk_dir,
+                        target: SwapTarget::Gate {
+                            room_id: target_room,
+                            spawn_id: target_spawn,
+                            walk_in_dir: walk_dir,
+                        },
                     };
                 }
             }
@@ -146,17 +166,19 @@ impl TransitionController {
                 ref mut timer,
                 duration,
                 ref mut swapped,
-                target_room,
-                target_spawn,
-                walk_in_dir,
+                target,
             } => {
                 if !*swapped {
                     *swapped = true;
-                    swap_req = Some((target_room, target_spawn));
+                    swap_req = Some(target);
                 }
                 *timer += h;
                 if *timer >= duration {
                     self.gate_grace_timer = GRACE_IMMUNITY;
+                    let walk_in_dir = match target {
+                        SwapTarget::Gate { walk_in_dir, .. } => walk_in_dir,
+                        SwapTarget::Checkpoint(_) => 0,
+                    };
                     self.state = TransitionState::FadeInAndWalkIn {
                         timer: 0.0,
                         duration: FADE_IN_DUR,
@@ -205,9 +227,15 @@ mod tests {
         let mut fade_ins = 0;
         for _ in 0..150 {
             let (s, fi) = tc.step(1.0 / 120.0);
-            if let Some((room, spawn)) = s {
-                assert_eq!(room, "sunlit_crossing");
-                assert_eq!(spawn, "from_left");
+            if let Some(target) = s {
+                assert!(matches!(
+                    target,
+                    SwapTarget::Gate {
+                        room_id: "sunlit_crossing",
+                        spawn_id: "from_left",
+                        walk_in_dir: 1,
+                    }
+                ));
                 swaps += 1;
             }
             if fi {

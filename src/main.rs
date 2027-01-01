@@ -17,11 +17,12 @@ use core::timestep::{SimClock, FIXED_DT};
 use core::tuning::TuningParams;
 use debug::overlay::DebugOverlay;
 use enemy::{EnemyKind, EnemyPool};
-use level::transition::TransitionController;
-use level::world_graph::WorldGraph;
+use level::transition::{SwapTarget, TransitionController};
+use level::world_graph::{CheckpointState, WorldGraph};
 use player::combat::slash_hitbox;
 use player::fsm::{ActionState, LocomotionState, SlashDir};
 use player::{Player, PlayerEvent};
+use render::benches::{build_benches_pbr_mesh, draw_benches_overlays};
 use render::bloom::BloomRenderer;
 use render::camera::GameCamera;
 use render::color_grading::{ColorGradeParams, ColorGradingRenderer};
@@ -66,6 +67,8 @@ async fn main() {
     let init_spawn = init_room.spawn_point("default");
     let mut grid = init_room.grid.clone();
     let mut safe_points = init_room.safe_points.clone();
+    let mut benches = init_room.benches.clone();
+    let mut checkpoint = CheckpointState::initial(&world);
     let mut enemy_pool = EnemyPool::new();
     enemy_pool.spawn_room(&init_room.enemy_spawns);
     let mut gates = init_room.gates.clone();
@@ -116,6 +119,7 @@ async fn main() {
     let mut dash_ghost_timer = 0.0f32;
     let mut foliage_wake_timer = 0.0f32;
     let mut bind_thread_timer = 0.0f32;
+    let mut bench_prompt_alpha = 0.0f32;
     let mut time_sec = 0.0f32;
     let mut combat_light = CombatLight::default();
     let mut hit_screen_flash = 0.0f32;
@@ -150,8 +154,11 @@ async fn main() {
             let sp = r0.spawn_point("default");
             grid = r0.grid.clone();
             safe_points = r0.safe_points.clone();
+            benches = r0.benches.clone();
+            checkpoint = CheckpointState::initial(&world);
             enemy_pool.spawn_room(&r0.enemy_spawns);
             gates = r0.gates.clone();
+            bench_prompt_alpha = 0.0;
             world_w = grid.world_width();
             world_h = grid.world_height();
             pbr_arena.rebuild(&grid);
@@ -182,13 +189,17 @@ async fn main() {
         clock.push_frame_dt(frame_dt);
         while clock.pop_step() {
             let (swap_req, entered_fade_in) = transition.step(FIXED_DT);
-            if let Some((target_id, spawn_id)) = swap_req {
+            if let Some(swap_target) = swap_req {
+                let target_id = match swap_target {
+                    SwapTarget::Gate { room_id, .. } => room_id,
+                    SwapTarget::Checkpoint(cp) => cp.room_id,
+                };
                 if let Some(new_idx) = world.room_index(target_id) {
                     room_idx = new_idx;
                     let nr = world.room(room_idx);
-                    let sp = nr.spawn_point(spawn_id);
                     grid = nr.grid.clone();
                     safe_points = nr.safe_points.clone();
+                    benches = nr.benches.clone();
                     enemy_pool.spawn_room(&nr.enemy_spawns);
                     gates = nr.gates.clone();
                     world_w = grid.world_width();
@@ -204,19 +215,30 @@ async fn main() {
                     particles.clear();
                     combat_light = CombatLight::default();
                     hit_screen_flash = 0.0;
+                    bench_prompt_alpha = 0.0;
 
-                    player.aabb.x = sp.x;
-                    player.aabb.y = sp.y;
-                    player.vx = 0.0;
-                    player.vy = 0.0;
-                    player.facing = sp.facing;
-                    player.in_water = false;
-                    player.safe_respawn_x = sp.x;
-                    player.safe_respawn_y = sp.y;
-                    player.initial_spawn_x = sp.x;
-                    player.initial_spawn_y = sp.y;
-                    player.action = ActionState::Ready;
-                    player.locomotion = LocomotionState::Grounded;
+                    match swap_target {
+                        SwapTarget::Gate { spawn_id, .. } => {
+                            let sp = nr.spawn_point(spawn_id);
+                            player.aabb.x = sp.x;
+                            player.aabb.y = sp.y;
+                            player.vx = 0.0;
+                            player.vy = 0.0;
+                            player.facing = sp.facing;
+                            player.in_water = false;
+                            player.safe_respawn_x = sp.x;
+                            player.safe_respawn_y = sp.y;
+                            player.initial_spawn_x = sp.x;
+                            player.initial_spawn_y = sp.y;
+                            player.action = ActionState::Ready;
+                            player.locomotion = LocomotionState::Grounded;
+                        }
+                        SwapTarget::Checkpoint(cp) => {
+                            let bench = cp.bench_id.and_then(|bid| nr.bench_by_id(bid));
+                            player.respawn_at_checkpoint(&cp, bench);
+                        }
+                    }
+
                     cape.reset(
                         vec2(player.aabb.center_x() - player.facing as f32 * 4.0, player.aabb.y + 15.0),
                         player.facing,
@@ -257,6 +279,20 @@ async fn main() {
             }
 
             events.clear();
+            if !transition.is_active() {
+                if player
+                    .try_rest_at_bench(
+                        world.room(room_idx).id,
+                        &benches,
+                        &mut input,
+                        &mut checkpoint,
+                        &mut events,
+                    )
+                    .is_some()
+                {
+                    enemy_pool.reset_all();
+                }
+            }
             let hitstop = player.step_sim(
                 FIXED_DT,
                 &mut input,
@@ -443,18 +479,24 @@ async fn main() {
                         particles.spawn_ring(x, y, 14.0, Color::new(1.0, 0.96, 0.88, 0.95));
                         combat_light.trigger(x, y, [1.0, 0.98, 0.92], 9.0, 380.0, 0.32);
                     }
-                    PlayerEvent::FullDeathRespawn => {
-                        enemy_pool.reset_all();
-                        cape.reset(
-                            vec2(player.aabb.center_x(), player.aabb.y + 15.0),
-                            player.facing,
-                        );
-                        camera.snap_to(
-                            player.aabb.center_x(),
-                            player.aabb.center_y(),
-                            world_w,
-                            world_h,
-                        );
+                    PlayerEvent::RestedAtBench { x, y } => {
+                        audio.play_bench_rest();
+                        particles.spawn_bench_rest_glow(x, y);
+                        combat_light.trigger(x, y - 16.0, [1.0, 0.90, 0.68], 7.5, 340.0, 0.45);
+                        cape.impulse(vec2(-(player.facing as f32) * 80.0, 60.0));
+                    }
+                    PlayerEvent::StoodUpFromBench => {
+                        particles.spawn_dust(player.aabb.center_x(), player.aabb.bottom(), 4, 65.0);
+                    }
+                    PlayerEvent::DeathStarted { x, y } => {
+                        audio.play_death();
+                        camera.add_shake(0.95, vec2(0.0, -1.0));
+                        particles.spawn_death_shatter(x, y);
+                        combat_light.trigger(x, y, [1.0, 0.96, 0.92], 12.0, 440.0, 0.35);
+                        hit_screen_flash = 0.22;
+                    }
+                    PlayerEvent::DeathRespawnReady => {
+                        transition.trigger_checkpoint_respawn(checkpoint);
                     }
                     PlayerEvent::WaterSplash { x, y, entering, speed } => {
                         audio.play_water_splash(entering, speed);
@@ -546,7 +588,9 @@ async fn main() {
                 }
             }
 
-            if !transition.is_active() {
+            if !transition.is_active()
+                && !matches!(player.locomotion, LocomotionState::Dead { .. })
+            {
                 transition.try_trigger(&player.aabb, &gates);
             }
 
@@ -628,23 +672,40 @@ async fn main() {
         light_pos[0] = [player.aabb.center_x(), player.aabb.center_y() - 12.0, 82.0, 290.0];
         light_col[0] = [1.0, 0.88, 0.78, 2.3 * hero_boost];
 
-        // Select 4 nearest Silken Bell-Lanterns to the hero for dynamic PBR point lights across the whole cavern
-        let mut orb_candidates: Vec<(f32, &enemy::Enemy)> = enemy_pool
+        // Select 4 nearest warm light sources (Bell-Lanterns + Bench shrine lanterns) for dynamic PBR lighting
+        let mut light_candidates: Vec<(f32, [f32; 4], [f32; 4])> = enemy_pool
             .as_slice()
             .iter()
             .filter(|e| e.kind == EnemyKind::PogoOrb)
             .map(|e| {
                 let dx = e.aabb.center_x() - player.aabb.center_x();
                 let dy = e.aabb.center_y() - player.aabb.center_y();
-                (dx * dx + dy * dy, e)
+                let pulse = 1.0 + e.pulse_timer * 2.8 + (time_sec * 3.1 + e.bob_phase).sin() * 0.08;
+                (
+                    dx * dx + dy * dy,
+                    [e.aabb.center_x(), e.aabb.center_y(), 74.0, 320.0],
+                    [1.0, 0.68, 0.34, 3.6 * pulse],
+                )
             })
             .collect();
-        orb_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (i, (_, e)) in orb_candidates.into_iter().take(4).enumerate() {
+        for b in &benches {
+            let lx = b.x - b.seat_facing as f32 * 16.0;
+            let ly = b.floor_y - 61.0;
+            let dx = lx - player.aabb.center_x();
+            let dy = ly - player.aabb.center_y();
+            let active_boost = if checkpoint.bench_id == Some(b.id) { 1.35 } else { 1.0 };
+            let pulse = 0.94 + 0.06 * (time_sec * 2.4).sin();
+            light_candidates.push((
+                dx * dx + dy * dy,
+                [lx, ly, 70.0, 310.0],
+                [1.0, 0.78, 0.44, 3.1 * active_boost * pulse],
+            ));
+        }
+        light_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (i, (_, pos, col)) in light_candidates.into_iter().take(4).enumerate() {
             let slot = i + 1;
-            let pulse = 1.0 + e.pulse_timer * 2.8 + (time_sec * 3.1 + e.bob_phase).sin() * 0.08;
-            light_pos[slot] = [e.aabb.center_x(), e.aabb.center_y(), 74.0, 320.0];
-            light_col[slot] = [1.0, 0.68, 0.34, 3.6 * pulse];
+            light_pos[slot] = pos;
+            light_col[slot] = col;
         }
         // Active slash / white-hit / kill / pogo / bind combat flash overrides slot 4 for PBR + Volumetric scattering
         if let Some((c_pos, c_col)) = combat_light.active_light() {
@@ -663,10 +724,34 @@ async fn main() {
             &light_pos,
             &light_col,
         );
+        let nearby_bench_id = if player.locomotion == LocomotionState::Grounded
+            && player.action == ActionState::Ready
+            && !transition.is_active()
+        {
+            benches
+                .iter()
+                .find(|b| player.aabb.overlaps(&b.interact_rect()))
+                .map(|b| b.id)
+        } else {
+            None
+        };
+        let prompt_target = if nearby_bench_id.is_some() { 1.0 } else { 0.0 };
+        bench_prompt_alpha += (prompt_target - bench_prompt_alpha) * (frame_dt * 10.0).clamp(0.0, 1.0);
+
         draw_arena_overlays(&grid, time_sec, &textures, debug.show_intgrid);
         draw_transition_gates(&gates, time_sec, &textures);
+        draw_benches_overlays(
+            &benches,
+            checkpoint.bench_id,
+            nearby_bench_id,
+            matches!(player.locomotion, LocomotionState::Resting { .. }),
+            bench_prompt_alpha,
+            time_sec,
+            &textures,
+        );
         draw_enemies_overlays(enemy_pool.as_slice(), time_sec, &textures, debug.show_hitboxes);
         build_enemies_pbr_mesh(&mut enemy_pbr.mesh, enemy_pool.as_slice(), time_sec);
+        build_benches_pbr_mesh(&mut enemy_pbr.mesh, &benches, checkpoint.bench_id, time_sec);
         enemy_pbr.draw(
             rt_pass,
             rt_mvp,
@@ -806,7 +891,7 @@ async fn main() {
         minimap.draw(&world, room_idx, &grid, &player, enemy_pool.as_slice(), time_sec, mm_y);
         title_card.draw();
         draw_transition_overlay(
-            transition.fade_alpha(),
+            transition.fade_alpha().max(player.death_fade_alpha()),
             transition.show_loading_icon(),
             time_sec,
         );

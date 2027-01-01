@@ -257,6 +257,84 @@ impl ParticleSystem {
         }
     }
 
+    pub fn spawn_bench_rest_glow(&mut self, x: f32, y: f32) {
+        self.spawn_ring(x, y, 18.0, Color::new(1.0, 0.92, 0.68, 0.90));
+        for i in 0..8 {
+            let ang = self.rand_range(-PI * 0.9, -PI * 0.1);
+            let spd = self.rand_range(40.0, 130.0);
+            let size = self.rand_range(10.0, 18.0);
+            let life = self.rand_range(0.32, 0.58);
+            let spin = self.rand_range(-3.5, 3.5);
+            let wave_phase = self.rand_range(0.0, TAU);
+            let curl = self.rand_range(0.3, 0.7);
+            self.particles.push(Particle {
+                pos: vec2(x + (i as f32 - 3.5) * 6.0, y + 6.0),
+                vel: vec2(ang.cos() * spd * 0.5, ang.sin() * spd),
+                size,
+                life,
+                max_life: life,
+                color: Color::new(1.0, 0.95, 0.78, 0.90),
+                kind: ParticleKind::SilkStrand {
+                    angle: ang,
+                    spin,
+                    wave_phase,
+                    curl,
+                },
+            });
+        }
+    }
+
+    pub fn spawn_death_shatter(&mut self, x: f32, y: f32) {
+        self.spawn_ring(x, y, 22.0, Color::new(1.0, 0.98, 0.94, 0.95));
+        self.particles.push(Particle {
+            pos: vec2(x, y),
+            vel: Vec2::ZERO,
+            size: 28.0,
+            life: 0.28,
+            max_life: 0.28,
+            color: WHITE,
+            kind: ParticleKind::WhiteFlash,
+        });
+        for _ in 0..16 {
+            let ang = self.rand_range(0.0, TAU);
+            let spd = self.rand_range(120.0, 420.0);
+            let size = self.rand_range(8.0, 22.0);
+            let life = self.rand_range(0.32, 0.62);
+            self.particles.push(Particle {
+                pos: vec2(x, y),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd - 45.0),
+                size,
+                life,
+                max_life: life,
+                color: Color::new(0.98, 0.96, 0.92, 0.95),
+                kind: ParticleKind::Spark,
+            });
+        }
+        for _ in 0..12 {
+            let ang = self.rand_range(0.0, TAU);
+            let spd = self.rand_range(80.0, 280.0);
+            let size = self.rand_range(14.0, 28.0);
+            let life = self.rand_range(0.36, 0.68);
+            let spin = self.rand_range(-5.5, 5.5);
+            let wave_phase = self.rand_range(0.0, TAU);
+            let curl = self.rand_range(0.45, 0.95);
+            self.particles.push(Particle {
+                pos: vec2(x, y),
+                vel: vec2(ang.cos() * spd, ang.sin() * spd),
+                size,
+                life,
+                max_life: life,
+                color: Color::new(1.0, 0.98, 0.94, 0.92),
+                kind: ParticleKind::SilkStrand {
+                    angle: ang,
+                    spin,
+                    wave_phase,
+                    curl,
+                },
+            });
+        }
+    }
+
     /// Spawns 6 fluttering torn silk strands ripping off along the slash arc tangent.
     pub fn spawn_slash_strands(&mut self, x: f32, y: f32, dir: SlashDir) {
         let base_ang = match dir {

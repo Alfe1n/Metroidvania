@@ -54,7 +54,10 @@ pub enum PlayerEvent {
     BindStarted { x: f32, y: f32 },
     BindInterrupted { x: f32, y: f32 },
     BoundHeal { x: f32, y: f32 },
-    FullDeathRespawn,
+    RestedAtBench { x: f32, y: f32 },
+    StoodUpFromBench,
+    DeathStarted { x: f32, y: f32 },
+    DeathRespawnReady,
     WaterSplash { x: f32, y: f32, entering: bool, speed: f32 },
     WaterWade { x: f32, y: f32 },
     Footstep { #[allow(dead_code)] x: f32, #[allow(dead_code)] y: f32 },
@@ -114,6 +117,8 @@ pub struct Player {
     pub mantle_progress: f32,
     pub bind_blend: f32,
     pub bind_progress: f32,
+    pub rest_blend: f32,
+    pub death_progress: f32,
     pub skid_timer: f32,
     pub skid_dust_timer: f32,
     pub breath_time: f32,
@@ -178,6 +183,8 @@ impl Player {
             mantle_progress: 0.0,
             bind_blend: 0.0,
             bind_progress: 0.0,
+            rest_blend: 0.0,
+            death_progress: 0.0,
             skid_timer: 0.0,
             skid_dust_timer: 0.0,
             breath_time: 0.0,
@@ -291,7 +298,10 @@ impl Player {
         }
 
         // Bind / Heal channel (Silksong spool mechanic: 0.75s channel -> 60 silk -> +1 ivory mask)
-        if input.bind_pressed
+        if !matches!(
+            self.locomotion,
+            LocomotionState::Dead { .. } | LocomotionState::Resting { .. }
+        ) && input.bind_pressed
             && self.silk >= 60.0
             && self.hp < self.max_hp
             && matches!(
@@ -316,9 +326,14 @@ impl Player {
             });
         }
 
-        // Spike body hazard check
+        // Spike body hazard check (skip when resting at a safe Bench or already Dead)
         let hurtbox = self.aabb.inset(3.0, 4.0);
-        if self.invuln_timer <= 0.0 && grid.overlaps_spike(&hurtbox) {
+        if !matches!(
+            self.locomotion,
+            LocomotionState::Dead { .. } | LocomotionState::Resting { .. }
+        ) && self.invuln_timer <= 0.0
+            && grid.overlaps_spike(&hurtbox)
+        {
             if matches!(self.locomotion, LocomotionState::Binding { .. }) {
                 events.push(PlayerEvent::BindInterrupted {
                     x: self.aabb.center_x(),
@@ -333,8 +348,7 @@ impl Player {
                 y: self.aabb.center_y(),
             });
             if self.hp <= 0 {
-                self.full_death_respawn();
-                events.push(PlayerEvent::FullDeathRespawn);
+                self.trigger_death(events);
             } else {
                 self.trigger_hazard_respawn();
                 self.invuln_timer = 1.0;
@@ -343,7 +357,11 @@ impl Player {
         }
 
         // Enemy contact & active melee attack hitbox hazard
-        if self.invuln_timer <= 0.0 {
+        if !matches!(
+            self.locomotion,
+            LocomotionState::Dead { .. } | LocomotionState::Resting { .. }
+        ) && self.invuln_timer <= 0.0
+        {
             for e in enemies.iter() {
                 if !e.is_hazardous() {
                     continue;
@@ -370,8 +388,7 @@ impl Player {
                         y: self.aabb.center_y(),
                     });
                     if self.hp <= 0 {
-                        self.full_death_respawn();
-                        events.push(PlayerEvent::FullDeathRespawn);
+                        self.trigger_death(events);
                     } else {
                         self.vx = knock_dir * 320.0;
                         self.vy = -340.0;
@@ -416,6 +433,14 @@ impl Player {
             self.bind_progress = 0.0;
             0.0
         };
+        let target_rest = if matches!(self.locomotion, LocomotionState::Resting { .. }) {
+            1.0
+        } else {
+            0.0
+        };
+        if !matches!(self.locomotion, LocomotionState::Dead { .. }) {
+            self.death_progress = 0.0;
+        }
         let blend_k = (dt * 18.0).clamp(0.0, 1.0);
         self.run_blend += (target_run - self.run_blend) * blend_k;
         self.air_blend += (target_air - self.air_blend) * blend_k;
@@ -423,6 +448,7 @@ impl Player {
         self.dash_blend += (target_dash - self.dash_blend) * (dt * 24.0).clamp(0.0, 1.0);
         self.mantle_blend += (target_mantle - self.mantle_blend) * (dt * 26.0).clamp(0.0, 1.0);
         self.bind_blend += (target_bind - self.bind_blend) * (dt * 20.0).clamp(0.0, 1.0);
+        self.rest_blend += (target_rest - self.rest_blend) * (dt * 12.0).clamp(0.0, 1.0);
 
         self.skid_timer = (self.skid_timer - dt).max(0.0);
         self.skid_dust_timer = (self.skid_dust_timer - dt).max(0.0);
@@ -478,6 +504,8 @@ impl Player {
         self.mantle_progress = 0.0;
         self.bind_blend = 0.0;
         self.bind_progress = 0.0;
+        self.rest_blend = 0.0;
+        self.death_progress = 0.0;
         self.skid_timer = 0.0;
         self.slash_anticipation = 0.0;
         self.invuln_timer = 1.0;
@@ -486,13 +514,117 @@ impl Player {
         self.scale_y = 1.3;
     }
 
-    pub fn full_death_respawn(&mut self) {
+    pub fn trigger_death(&mut self, events: &mut Vec<PlayerEvent>) {
+        self.hp = 0;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.action = ActionState::Ready;
+        self.locomotion = LocomotionState::Dead {
+            timer: 0.0,
+            duration: 1.0,
+            respawn_requested: false,
+        };
+        self.death_progress = 0.0;
+        self.invuln_timer = 2.0;
+        self.mask_shake_timer = 0.55;
+        self.damage_vignette_timer = 0.70;
+        self.bind_blend = 0.0;
+        self.bind_progress = 0.0;
+        self.rest_blend = 0.0;
+        events.push(PlayerEvent::DeathStarted {
+            x: self.aabb.center_x(),
+            y: self.aabb.center_y(),
+        });
+    }
+
+    pub fn try_rest_at_bench(
+        &mut self,
+        room_id: &'static str,
+        benches: &[crate::level::world_graph::BenchDef],
+        input: &mut InputState,
+        checkpoint: &mut crate::level::world_graph::CheckpointState,
+        events: &mut Vec<PlayerEvent>,
+    ) -> Option<crate::level::world_graph::BenchDef> {
+        if !input.up_pressed
+            || self.locomotion != LocomotionState::Grounded
+            || self.action != ActionState::Ready
+        {
+            return None;
+        }
+        let bench = benches
+            .iter()
+            .copied()
+            .find(|b| self.aabb.overlaps(&b.interact_rect()))?;
+
+        input.up_pressed = false;
+        self.locomotion = LocomotionState::Resting {
+            bench_x: bench.x,
+            bench_floor_y: bench.floor_y,
+            seat_facing: bench.seat_facing,
+        };
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.facing = bench.seat_facing;
         self.hp = self.max_hp;
-        self.silk = 45.0;
-        self.respawn_fade_timer = 0.55;
-        self.safe_respawn_x = self.initial_spawn_x;
-        self.safe_respawn_y = self.initial_spawn_y;
-        self.trigger_hazard_respawn();
+        self.bind_flash_timer = 0.42;
+        self.damage_vignette_timer = 0.0;
+        self.air_dash_available = true;
+        checkpoint.set_bench(room_id, &bench);
+        events.push(PlayerEvent::RestedAtBench {
+            x: bench.x,
+            y: bench.floor_y - 26.0,
+        });
+        Some(bench)
+    }
+
+    pub fn respawn_at_checkpoint(
+        &mut self,
+        cp: &crate::level::world_graph::CheckpointState,
+        bench: Option<crate::level::world_graph::BenchDef>,
+    ) {
+        self.aabb.x = cp.spawn_x;
+        self.aabb.y = cp.spawn_y;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.facing = cp.facing;
+        self.hp = self.max_hp;
+        self.invuln_timer = 0.0;
+        self.hit_flash_timer = 0.0;
+        self.damage_vignette_timer = 0.0;
+        self.death_progress = 0.0;
+        self.bind_blend = 0.0;
+        self.bind_progress = 0.0;
+        self.in_water = false;
+        self.action = ActionState::Ready;
+        self.safe_respawn_x = cp.spawn_x;
+        self.safe_respawn_y = cp.spawn_y;
+        self.initial_spawn_x = cp.spawn_x;
+        self.initial_spawn_y = cp.spawn_y;
+        self.air_dash_available = true;
+        self.squash_spring.reset(0.0);
+        self.lean_spring.reset(0.0);
+        self.scale_x = 1.0;
+        self.scale_y = 1.0;
+        self.lean_angle = 0.0;
+        if let Some(b) = bench {
+            self.locomotion = LocomotionState::Resting {
+                bench_x: b.x,
+                bench_floor_y: b.floor_y,
+                seat_facing: b.seat_facing,
+            };
+            self.rest_blend = 1.0;
+        } else {
+            self.locomotion = LocomotionState::Grounded;
+            self.rest_blend = 0.0;
+        }
+    }
+
+    pub fn death_fade_alpha(&self) -> f32 {
+        if !matches!(self.locomotion, LocomotionState::Dead { .. }) {
+            return 0.0;
+        }
+        let t = ((self.death_progress - 0.42) / 0.56).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// Updates visual flash & slash fade timers even during hitstop (springs run strictly at 120Hz).

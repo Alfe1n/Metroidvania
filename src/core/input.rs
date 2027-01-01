@@ -61,6 +61,8 @@ pub struct InputState {
     pub jump_released_pending: bool,
     pub down_held: bool,
     pub up_held: bool,
+    pub up_pressed: bool,
+    prev_up_held: bool,
 
     // Edge-triggered UI actions (consumed once per frame)
     pub bind_pressed: bool,
@@ -126,6 +128,8 @@ impl InputState {
         self.move_x = (right as i8) - (left as i8);
         self.move_y = (down as i8) - (up as i8);
         self.up_held = up;
+        self.up_pressed = up && !self.prev_up_held;
+        self.prev_up_held = up;
         self.down_held = down;
 
         let jump_pressed = kb.jump_pressed || gp_pressed(GP_JUMP);
@@ -214,6 +218,7 @@ impl InputState {
         self.dash_buffer_ticks = 0;
         self.slash_buffer_ticks = 0;
         self.jump_released_pending = false;
+        self.up_pressed = false;
     }
 }
 

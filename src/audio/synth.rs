@@ -615,6 +615,48 @@ pub fn gen_bind_channel() -> Vec<u8> {
     encode_wav_mono_i16(&samples)
 }
 
+/// Serene sanctuary chime arpeggio played when resting at a Bench / Silk Shrine.
+pub fn gen_bench_rest() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.72) as usize;
+    let notes = [293.66f32, 369.99, 440.00, 587.33]; // D4 - F#4 - A4 - D5
+    let mut samples = vec![0.0f32; n];
+    for (idx, &freq) in notes.iter().enumerate() {
+        let start = (idx as f32 * 0.085 * SAMPLE_RATE as f32) as usize;
+        let mut p = 0.0f32;
+        for i in start..n {
+            let t = (i - start) as f32 / (n - start).max(1) as f32;
+            p += TAU * freq / SAMPLE_RATE as f32;
+            let env = (t * 22.0).min(1.0) * (1.0 - t).powf(2.2);
+            samples[i] += (p.sin() * 0.30 + (p * 2.0).sin() * 0.08) * env;
+        }
+    }
+    apply_cavern_tail(&mut samples, 0.42);
+    encode_wav_mono_i16(&samples)
+}
+
+/// Mask crack + resonant hollow bell toll played on player death.
+pub fn gen_player_death() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.65) as usize;
+    let mut seed = 0xDEAD_BEEFu32;
+    let mut svf = Svf::default();
+    let mut p1 = 0.0f32;
+    let mut p2 = 0.0f32;
+    let mut samples = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let noise = lcg_noise(&mut seed);
+        let (_, crack, _) = svf.step(noise, 1800.0 * (1.0 - t * 0.7), 1.6);
+        let crack_env = (1.0 - t * 5.0).max(0.0).powf(2.4);
+        p1 += TAU * (146.83 * (1.0 - t * 0.22)) / SAMPLE_RATE as f32; // falling D3
+        p2 += TAU * (220.00 * (1.0 - t * 0.24)) / SAMPLE_RATE as f32;
+        let bell_env = (t * 16.0).min(1.0) * (1.0 - t).powf(1.8);
+        samples[i] = (crack * 0.55 * crack_env + (p1.sin() * 0.36 + p2.sin() * 0.20) * bell_env)
+            .clamp(-0.95, 0.95);
+    }
+    apply_cavern_tail(&mut samples, 0.46);
+    encode_wav_mono_i16(&samples)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

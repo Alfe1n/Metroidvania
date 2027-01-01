@@ -38,6 +38,8 @@ pub struct PlayerVisualSnapshot {
     pub mantle_progress: f32,
     pub bind_blend: f32,
     pub bind_progress: f32,
+    pub rest_blend: f32,
+    pub death_progress: f32,
     pub skid_blend: f32,
     pub breath_phase: f32,
     pub slash_anticipation: f32,
@@ -72,6 +74,8 @@ impl PlayerVisualSnapshot {
             mantle_progress: p.mantle_progress,
             bind_blend: p.bind_blend,
             bind_progress: p.bind_progress,
+            rest_blend: p.rest_blend,
+            death_progress: p.death_progress,
             skid_blend: (p.skid_timer / 0.14).clamp(0.0, 1.0),
             breath_phase: p.breath_time,
             slash_anticipation: p.slash_anticipation,
@@ -144,11 +148,15 @@ fn compute_rig(snap: &PlayerVisualSnapshot) -> RigAnchors {
     let mantle_crouch = (1.0 - (mantle_p - 0.5).abs() * 2.0).max(0.0) * mantle_w;
     let mantle_lean = f * 4.5 * mantle_w;
 
-    let pelvis = vec2(base_x + lean * 0.22 + antic_x * 0.15, feet_y - 23.0 * sy + bob + mantle_crouch * 2.5);
-    let waist = pelvis + vec2(lean * 0.18 + mantle_lean * 0.35, -6.0 * sy + mantle_crouch * 1.2);
-    let chest = waist + vec2(lean * 0.30 + antic_x * 0.35 + mantle_lean * 0.65, -9.0 * sy + antic_y * 0.35);
-    let neck = chest + vec2(lean * 0.14 + antic_x * 0.20 + mantle_lean * 0.3, -4.8 * sy);
-    let head_c = neck + vec2(lean * 0.18 + antic_x * 0.25 + f * 1.2 + mantle_lean * 0.35, -5.8 * sy + antic_y * 0.25);
+    let rest_w = snap.rest_blend.clamp(0.0, 1.0);
+    let pelvis = vec2(
+        base_x + lean * 0.22 + antic_x * 0.15,
+        feet_y - 23.0 * sy + bob + mantle_crouch * 2.5 + rest_w * 7.5,
+    );
+    let waist = pelvis + vec2(lean * 0.18 + mantle_lean * 0.35 + f * 1.2 * rest_w, -6.0 * sy + mantle_crouch * 1.2);
+    let chest = waist + vec2(lean * 0.30 + antic_x * 0.35 + mantle_lean * 0.65 + f * 1.6 * rest_w, -9.0 * sy + antic_y * 0.35);
+    let neck = chest + vec2(lean * 0.14 + antic_x * 0.20 + mantle_lean * 0.3 + f * 0.8 * rest_w, -4.8 * sy);
+    let head_c = neck + vec2(lean * 0.18 + antic_x * 0.25 + f * (1.2 + rest_w * 1.4) + mantle_lean * 0.35, -5.8 * sy + antic_y * 0.25 + rest_w * 1.8);
 
     let shoulder_near = chest + vec2(-f * 3.8 * sx, 1.2);
     let shoulder_far = chest + vec2(f * 5.2 * sx, 1.6);
@@ -213,9 +221,26 @@ pub fn compute_needle_pommel(snap: &PlayerVisualSnapshot) -> Vec2 {
 
 /// Subtle warm hero backlight aura, contact shadow, and expanding Silk Bind ring (drawn before PBR mesh).
 pub fn draw_player_aura(snap: &PlayerVisualSnapshot, tex: &GameTextures) {
+    if snap.death_progress > 0.15 {
+        return;
+    }
     let base_x = snap.x + snap.w * 0.5;
     let feet_y = snap.y + snap.h;
     let f = snap.facing as f32;
+
+    if snap.rest_blend > 0.15 {
+        let rw = snap.rest_blend.clamp(0.0, 1.0);
+        draw_texture_ex(
+            &tex.radial_glow,
+            base_x - 62.0,
+            feet_y - 72.0,
+            Color::new(1.0, 0.90, 0.64, 0.24 * rw),
+            DrawTextureParams {
+                dest_size: Some(vec2(124.0, 124.0)),
+                ..Default::default()
+            },
+        );
+    }
 
     draw_texture_ex(
         &tex.radial_glow,
@@ -310,6 +335,9 @@ pub fn build_silk_knight_mesh(
     cape: &VerletCape,
 ) {
     mesh.clear();
+    if snap.death_progress > 0.25 {
+        return;
+    }
     let r = compute_rig(snap);
     let f = r.f;
     let alpha = if snap.invuln_blink { 0.58 } else { 1.0 };
@@ -415,6 +443,11 @@ pub fn build_silk_knight_mesh(
         foot_far_target.x += f * (4.0 + 3.0 * mantle_p) * mantle_w;
         foot_far_target.y -= 10.0 * lift * mantle_w;
         foot_near_target.y -= 6.0 * lift * mantle_w;
+    }
+    let rest_w = snap.rest_blend.clamp(0.0, 1.0);
+    if rest_w > 0.01 {
+        foot_far_target = foot_far_target.lerp(vec2(r.base_x + f * 12.5, r.feet_y), rest_w);
+        foot_near_target = foot_near_target.lerp(vec2(r.base_x + f * 6.5, r.feet_y), rest_w);
     }
 
     let thigh_len = 13.5 * r.sy;
@@ -686,6 +719,8 @@ mod tests {
             mantle_progress: 0.0,
             bind_blend: 0.0,
             bind_progress: 0.0,
+            rest_blend: 0.0,
+            death_progress: 0.0,
             skid_blend: 0.0,
             breath_phase: 0.0,
             slash_anticipation: 0.0,

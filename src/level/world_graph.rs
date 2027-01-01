@@ -34,6 +34,56 @@ pub struct SpawnPoint {
     pub walk_in_dir: i8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BenchDef {
+    pub id: &'static str,
+    pub x: f32,
+    pub floor_y: f32,
+    pub seat_facing: i8,
+}
+
+impl BenchDef {
+    pub fn interact_rect(&self) -> Aabb {
+        Aabb::new(self.x - 44.0, self.floor_y - 54.0, 88.0, 54.0)
+    }
+
+    pub fn seat_spawn(&self) -> (f32, f32) {
+        (self.x - 12.0, self.floor_y - 44.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CheckpointState {
+    pub room_id: &'static str,
+    pub bench_id: Option<&'static str>,
+    pub spawn_x: f32,
+    pub spawn_y: f32,
+    pub facing: i8,
+}
+
+impl CheckpointState {
+    pub fn initial(world: &WorldGraph) -> Self {
+        let r0 = world.room(0);
+        let sp = r0.spawn_point("default");
+        Self {
+            room_id: r0.id,
+            bench_id: None,
+            spawn_x: sp.x,
+            spawn_y: sp.y,
+            facing: sp.facing,
+        }
+    }
+
+    pub fn set_bench(&mut self, room_id: &'static str, bench: &BenchDef) {
+        let (sx, sy) = bench.seat_spawn();
+        self.room_id = room_id;
+        self.bench_id = Some(bench.id);
+        self.spawn_x = sx;
+        self.spawn_y = sy;
+        self.facing = bench.seat_facing;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomDef {
     pub id: &'static str,
@@ -44,6 +94,7 @@ pub struct RoomDef {
     pub grid: TileGrid,
     pub spawns: Vec<SpawnPoint>,
     pub gates: Vec<TransitionGate>,
+    pub benches: Vec<BenchDef>,
     pub safe_points: Vec<(f32, f32)>,
     pub enemy_spawns: Vec<EnemySpawnDef>,
 }
@@ -55,6 +106,10 @@ impl RoomDef {
             .copied()
             .find(|s| s.id == id)
             .unwrap_or_else(|| self.spawns[0])
+    }
+
+    pub fn bench_by_id(&self, id: &str) -> Option<BenchDef> {
+        self.benches.iter().copied().find(|b| b.id == id)
     }
 }
 
@@ -207,6 +262,12 @@ fn build_mossgrotto_depths() -> RoomDef {
             spawn_from_right(),
         ],
         gates: vec![right_gate("sunlit_crossing", "from_left")],
+        benches: vec![BenchDef {
+            id: "mossgrotto_shrine",
+            x: 140.0,
+            floor_y: FLOOR_Y,
+            seat_facing: 1,
+        }],
         safe_points: vec![(200.0, FLOOR_Y), (1040.0, FLOOR_Y)],
         enemy_spawns,
     }
@@ -246,6 +307,7 @@ fn build_sunlit_crossing() -> RoomDef {
             left_gate("mossgrotto_depths", "from_right"),
             right_gate("bonebottom_outskirts", "from_left"),
         ],
+        benches: Vec::new(),
         safe_points: vec![(220.0, FLOOR_Y), (1260.0, FLOOR_Y)],
         enemy_spawns,
     }
@@ -286,6 +348,12 @@ fn build_bonebottom_outskirts() -> RoomDef {
             left_gate("sunlit_crossing", "from_right"),
             right_gate("bonebottom_sanctum", "from_left"),
         ],
+        benches: vec![BenchDef {
+            id: "bonebottom_shrine",
+            x: 190.0,
+            floor_y: FLOOR_Y,
+            seat_facing: 1,
+        }],
         safe_points: vec![(220.0, FLOOR_Y), (780.0, 17.0 * TILE_SIZE), (1280.0, FLOOR_Y)],
         enemy_spawns,
     }
@@ -317,6 +385,7 @@ fn build_bonebottom_sanctum() -> RoomDef {
         grid: TileGrid::new(ROOM_COLS, ROOM_ROWS, TILE_SIZE, t),
         spawns: vec![spawn_from_left()],
         gates: vec![left_gate("bonebottom_outskirts", "from_right")],
+        benches: Vec::new(),
         safe_points: vec![(220.0, FLOOR_Y), (760.0, 16.0 * TILE_SIZE)],
         enemy_spawns,
     }

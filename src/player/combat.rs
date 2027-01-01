@@ -54,13 +54,15 @@ pub fn update_action(
 ) -> bool {
     let mut trigger_hitstop = false;
 
-    // Cannot start a slash while dashing, hurt-stunned, mantling, or binding silk
+    // Cannot start a slash while dashing, hurt-stunned, mantling, binding, resting, or dead
     if matches!(
         player.locomotion,
         LocomotionState::Dash { .. }
             | LocomotionState::HurtStun { .. }
             | LocomotionState::LedgeMantle { .. }
             | LocomotionState::Binding { .. }
+            | LocomotionState::Resting { .. }
+            | LocomotionState::Dead { .. }
     ) {
         return false;
     }
@@ -861,5 +863,128 @@ mod tests {
             assert_eq!(e.hp, e.max_hp);
             assert_eq!(e.state, crate::enemy::EnemyState::Patrol);
         }
+    }
+
+    #[test]
+    fn bench_rest_heals_full_masks_and_updates_checkpoint() {
+        let tuning = TuningParams::default();
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let r0 = world.room(0);
+        let bench = r0.benches[0];
+        let mut checkpoint = crate::level::world_graph::CheckpointState::initial(&world);
+        assert_eq!(checkpoint.bench_id, None);
+
+        let mut player = Player::new(bench.x - 12.0, bench.floor_y - 44.0, &tuning);
+        player.locomotion = LocomotionState::Grounded;
+        player.hp = 2;
+        let mut input = InputState::new();
+        input.up_pressed = true;
+        let mut events = Vec::new();
+
+        let rested = player.try_rest_at_bench(r0.id, &r0.benches, &mut input, &mut checkpoint, &mut events);
+        assert!(rested.is_some());
+        assert_eq!(player.hp, player.max_hp);
+        assert!(matches!(player.locomotion, LocomotionState::Resting { .. }));
+        assert_eq!(checkpoint.room_id, r0.id);
+        assert_eq!(checkpoint.bench_id, Some(bench.id));
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::RestedAtBench { .. })));
+    }
+
+    #[test]
+    fn movement_or_jump_exits_resting_state_cleanly() {
+        let tuning = TuningParams::default();
+        let grid = test_room();
+        let mut enemies = Vec::new();
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut player = Player::new(140.0, 396.0, &tuning);
+        player.locomotion = LocomotionState::Resting {
+            bench_x: 140.0,
+            bench_floor_y: 440.0,
+            seat_facing: 1,
+        };
+
+        input.move_x = 1;
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert_eq!(player.locomotion, LocomotionState::Grounded);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::StoodUpFromBench)));
+
+        // Re-seat and stand via Jump
+        events.clear();
+        player.locomotion = LocomotionState::Resting {
+            bench_x: 140.0,
+            bench_floor_y: 440.0,
+            seat_facing: 1,
+        };
+        input.move_x = 0;
+        input.jump_buffer_ticks = 6;
+        player.step_sim(FIXED_DT, &mut input, &grid, &mut enemies, &[], &tuning, &mut events);
+        assert_eq!(player.locomotion, LocomotionState::Airborne);
+        assert!(player.vy < -400.0);
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::StoodUpFromBench)));
+    }
+
+    #[test]
+    fn death_in_other_room_respawns_at_last_bench_and_resets_enemies() {
+        let tuning = TuningParams::default();
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let r0 = world.room(0);
+        let r1 = world.room(1);
+        let mut checkpoint = crate::level::world_graph::CheckpointState::initial(&world);
+        checkpoint.set_bench(r0.id, &r0.benches[0]);
+
+        let mut enemy_pool = crate::enemy::EnemyPool::new();
+        enemy_pool.spawn_room(&r1.enemy_spawns);
+        enemy_pool.as_mut_slice()[0].alive = false;
+
+        let mut player = Player::new(300.0, 676.0, &tuning);
+        player.hp = 1;
+        let mut events = Vec::new();
+        let mut input = InputState::new();
+        let mut killer = vec![Enemy::new_moss_stalker(99, 300.0, 676.0)];
+
+        // Lethal hit starts Dead sequence (1.0s)
+        player.step_sim(FIXED_DT, &mut input, &r1.grid, &mut killer, &[], &tuning, &mut events);
+        assert!(matches!(player.locomotion, LocomotionState::Dead { .. }));
+        assert_eq!(player.hp, 0);
+
+        // Advance 1.05s -> emits DeathRespawnReady
+        for _ in 0..130 {
+            player.step_sim(FIXED_DT, &mut input, &r1.grid, &mut killer, &[], &tuning, &mut events);
+        }
+        assert!(events.iter().any(|e| matches!(e, PlayerEvent::DeathRespawnReady)));
+
+        // Trigger checkpoint transition swap
+        let mut tc = crate::level::transition::TransitionController::new();
+        tc.trigger_checkpoint_respawn(checkpoint);
+        let (swap, _) = tc.step(FIXED_DT);
+        assert_eq!(swap, Some(crate::level::transition::SwapTarget::Checkpoint(checkpoint)));
+
+        let target_room = world.room(world.room_index(checkpoint.room_id).unwrap());
+        enemy_pool.spawn_room(&target_room.enemy_spawns);
+        let bench = checkpoint.bench_id.and_then(|bid| target_room.bench_by_id(bid));
+        player.respawn_at_checkpoint(&checkpoint, bench);
+
+        assert_eq!(target_room.id, r0.id);
+        assert_eq!(player.hp, player.max_hp);
+        assert!(matches!(player.locomotion, LocomotionState::Resting { .. }));
+        assert!(enemy_pool.as_slice().iter().all(|e| e.alive && e.hp == e.max_hp));
+    }
+
+    #[test]
+    fn death_without_bench_falls_back_to_initial_room_spawn() {
+        let tuning = TuningParams::default();
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let cp = crate::level::world_graph::CheckpointState::initial(&world);
+        assert_eq!(cp.room_id, world.room(0).id);
+        assert_eq!(cp.bench_id, None);
+
+        let mut player = Player::new(800.0, 500.0, &tuning);
+        player.hp = 0;
+        player.respawn_at_checkpoint(&cp, None);
+        assert_eq!(player.hp, player.max_hp);
+        assert_eq!(player.locomotion, LocomotionState::Grounded);
+        assert!((player.aabb.x - cp.spawn_x).abs() < 0.01);
+        assert!((player.aabb.y - cp.spawn_y).abs() < 0.01);
     }
 }

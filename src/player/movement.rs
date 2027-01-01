@@ -106,6 +106,53 @@ pub fn update_locomotion(
     let was_grounded = player.locomotion == LocomotionState::Grounded;
     let prev_vy = player.vy;
 
+    // Handle Dead sequence (1.0s pause + shatter + fade-to-black before cross-room checkpoint swap)
+    if let LocomotionState::Dead {
+        timer,
+        duration,
+        respawn_requested,
+    } = player.locomotion
+    {
+        let next = timer + dt;
+        player.death_progress = (next / duration.max(0.001)).clamp(0.0, 1.0);
+        player.vx = 0.0;
+        player.vy = 0.0;
+        let mut sent = respawn_requested;
+        if next >= duration && !sent {
+            sent = true;
+            events.push(PlayerEvent::DeathRespawnReady);
+        }
+        player.locomotion = LocomotionState::Dead {
+            timer: next,
+            duration,
+            respawn_requested: sent,
+        };
+        return;
+    }
+
+    // Handle Resting at Bench / Silk Shrine (move left/right or Jump stands up smoothly)
+    if let LocomotionState::Resting {
+        bench_x,
+        bench_floor_y,
+        seat_facing,
+    } = player.locomotion
+    {
+        if input.move_x != 0 || input.jump_buffer_ticks > 0 {
+            player.locomotion = LocomotionState::Grounded;
+            events.push(PlayerEvent::StoodUpFromBench);
+        } else {
+            let target_x = bench_x - player.aabb.w * 0.5;
+            player.aabb.x = move_towards(player.aabb.x, target_x, 220.0 * dt);
+            player.aabb.y = bench_floor_y - player.aabb.h;
+            player.vx = 0.0;
+            player.vy = 0.0;
+            player.facing = seat_facing;
+            player.air_dash_available = true;
+            player.coyote_timer = tuning.coyote_ms / 1000.0;
+            return;
+        }
+    }
+
     // Handle HurtStun first (no input cancels during brief stun)
     if let LocomotionState::HurtStun { timer } = player.locomotion {
         let next = timer - dt;

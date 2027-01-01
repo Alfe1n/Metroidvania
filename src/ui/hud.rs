@@ -535,6 +535,16 @@ impl WorldMinimap {
             };
             draw_rectangle_lines(rx, ry, rw, rh, if is_active { 1.8 } else { 1.0 }, border);
 
+            // Small warm golden Bench / Silk Shrine marker icons in visited rooms
+            for b in &room.benches {
+                let bx = rx + (b.x / grid.world_width()).clamp(0.0, 1.0) * rw;
+                let by = ry + (b.floor_y / grid.world_height()).clamp(0.0, 1.0) * rh - 3.0;
+                let gold = Color::new(1.0, 0.88, 0.54, 0.96);
+                draw_rectangle(bx - 3.0, by - 1.5, 6.0, 2.2, gold);
+                draw_line(bx - 2.2, by + 0.5, bx - 2.2, by + 2.8, 1.0, gold);
+                draw_line(bx + 2.2, by + 0.5, bx + 2.2, by + 2.8, 1.0, gold);
+            }
+
             // Active room lantern pips & pulsing hero marker
             if is_active {
                 for e in enemies {

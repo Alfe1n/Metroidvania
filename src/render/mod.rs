@@ -1,3 +1,4 @@
+pub mod benches;
 pub mod bloom;
 pub mod camera;
 pub mod color_grading;
