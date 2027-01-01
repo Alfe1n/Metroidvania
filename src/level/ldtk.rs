@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use serde::Deserialize;
 
 use crate::enemy::Enemy;
@@ -43,6 +44,7 @@ struct LdtkEntity {
     px: [f32; 2],
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct LoadedLevel {
     pub grid: TileGrid,

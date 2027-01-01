@@ -143,24 +143,37 @@ impl AudioBank {
         }
     }
 
-    /// Smoothly updates looping stereo BGM and proximity-based cavern brook ambience.
+    /// Smoothly updates looping stereo BGM and proximity-based cavern brook ambience across biomes.
     /// `audio_mode`: `0 = Music + Ambience`, `1 = Ambience Only`, `2 = SFX Only`, `3 = Muted`.
-    pub fn update_mix(&mut self, dt: f32, water_proximity: f32, in_water: bool, audio_mode: u8) {
+    pub fn update_mix(
+        &mut self,
+        dt: f32,
+        water_proximity: f32,
+        in_water: bool,
+        biome_id: usize,
+        audio_mode: u8,
+    ) {
         self.sfx_enabled = audio_mode != 3;
         if !self.bgm_started {
             return;
         }
+        let biome_bgm = match biome_id {
+            3 => 0.27, // Sunlit Crossing — warm lifted presence
+            4 => 0.20, // Bonebottom Outskirts — moody hushed atmosphere
+            _ => 0.24, // Mossgrotto — balanced cavern strings
+        };
         let target_bgm = if audio_mode == 0 {
-            if in_water { 0.24 * 0.72 } else { 0.24 }
+            if in_water { biome_bgm * 0.72 } else { biome_bgm }
         } else {
             0.0
         };
         let target_amb = if audio_mode == 0 || audio_mode == 1 {
-            0.13 + water_proximity.clamp(0.0, 1.0) * 0.25
+            let base = if biome_id == 4 { 0.16 } else { 0.13 };
+            base + water_proximity.clamp(0.0, 1.0) * 0.25
         } else {
             0.0
         };
-        let k = (dt * 4.5).clamp(0.0, 1.0);
+        let k = (dt * 1.8).clamp(0.0, 1.0);
         self.bgm_vol += (target_bgm - self.bgm_vol) * k;
         self.amb_vol += (target_amb - self.amb_vol) * k;
 

@@ -17,7 +17,8 @@ use core::timestep::{SimClock, FIXED_DT};
 use core::tuning::TuningParams;
 use debug::overlay::DebugOverlay;
 use enemy::EnemyKind;
-use level::ldtk::LoadedLevel;
+use level::transition::TransitionController;
+use level::world_graph::WorldGraph;
 use player::combat::slash_hitbox;
 use player::fsm::{ActionState, LocomotionState, SlashDir};
 use player::{Player, PlayerEvent};
@@ -35,15 +36,16 @@ use render::volumetric::VolumetricRenderer;
 use render::water::{WaterRenderer, WaterWaveSim, WAVE_COLS};
 use render::world::{
     draw_arena_overlays, draw_detailed_enemies, draw_foreground_depth, draw_parallax_backdrop,
+    draw_transition_gates,
 };
-use ui::hud::{draw_silksong_hud, CavernMinimap, TitleCard};
+use ui::hud::{draw_silksong_hud, draw_transition_overlay, TitleCard, WorldMinimap};
 use vfx::particles::ParticleSystem;
 use vfx::slash::{draw_slash_arc, CombatLight};
 use vfx::verlet::VerletCape;
 
 fn window_conf() -> Conf {
     Conf {
-        window_title: "Silk-WASM — Sunken Mossgrotto".to_owned(),
+        window_title: "Silk-WASM — Multi-Room Vertical Slice".to_owned(),
         window_width: 1280,
         window_height: 720,
         window_resizable: true,
@@ -52,47 +54,39 @@ fn window_conf() -> Conf {
     }
 }
 
-fn region_for_col(col: usize) -> (usize, &'static str, &'static str) {
-    if col < 24 {
-        (0, "THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY")
-    } else if col < 44 {
-        (1, "SUBTERRANEAN  SHAFTS", "WEEPING  CHIMNEY")
-    } else if col < 72 {
-        (2, "FLOODED  CHASM", "THORNWATER  GAUNTLET")
-    } else if col < 92 {
-        (3, "ANCIENT  RUINS", "SUNKEN  SANCTUARY")
-    } else {
-        (4, "UPPER  GROTTO", "CRYSTAL  ABYSS")
-    }
-}
-
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut tuning = TuningParams::default();
     let textures = GameTextures::generate();
-    let level = LoadedLevel::load_gym();
-    let grid = level.grid;
+    let world = WorldGraph::new_vertical_slice();
+    let mut room_idx: usize = 0;
+    let init_room = world.room(room_idx);
+    let init_spawn = init_room.spawn_point("default");
+    let mut grid = init_room.grid.clone();
+    let mut safe_points = init_room.safe_points.clone();
+    let mut enemies = init_room.enemies.clone();
+    let mut gates = init_room.gates.clone();
+    let mut world_w = grid.world_width();
+    let mut world_h = grid.world_height();
+
     let scene_rt = render_target(1280, 720);
     scene_rt.texture.set_filter(FilterMode::Linear);
     let composite_rt = render_target(1280, 720);
     composite_rt.texture.set_filter(FilterMode::Linear);
-    let instanced = InstancedEnvironment::new(&grid);
-    let pbr_arena = PbrArenaRenderer::new(&grid);
+    let mut instanced = InstancedEnvironment::new(&grid);
+    let mut pbr_arena = PbrArenaRenderer::new(&grid);
     let mut char_pbr = CharacterPbrRenderer::new();
-    let water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
-    let volumetric = VolumetricRenderer::new(&grid);
+    let mut water = WaterRenderer::new(&grid, scene_rt.texture.raw_miniquad_id());
+    let mut volumetric = VolumetricRenderer::new(&grid);
     let bloom = BloomRenderer::new(scene_rt.texture.raw_miniquad_id());
     let color_grading = ColorGradingRenderer::new(
         scene_rt.texture.raw_miniquad_id(),
         composite_rt.texture.raw_miniquad_id(),
     );
-    let mut active_biome_grade = ColorGradeParams::for_region(0);
-    let world_w = grid.world_width();
-    let world_h = grid.world_height();
-    let safe_points = level.safe_points;
-    let mut enemies = level.enemies;
+    let mut active_biome_grade = ColorGradeParams::for_region(init_room.biome_grade_id);
 
-    let mut player = Player::new(level.player_spawn.0, level.player_spawn.1, &tuning);
+    let mut player = Player::new(init_spawn.x, init_spawn.y, &tuning);
+    player.facing = init_spawn.facing;
     let mut camera = GameCamera::new(player.aabb.center_x(), player.aabb.center_y());
     camera.snap_to(player.aabb.center_x(), player.aabb.center_y(), world_w, world_h);
 
@@ -106,12 +100,12 @@ async fn main() {
     let mut input = InputState::new();
     let mut debug = DebugOverlay::default();
     let mut audio = AudioBank::new();
-    let mut minimap = CavernMinimap::new(grid.cols, grid.rows);
-    minimap.reveal_around(player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
-    let mut discovered_regions = [false; 5];
-    discovered_regions[0] = true;
-    let mut title_card = TitleCard::new("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
+    let mut minimap = WorldMinimap::new(&world);
+    minimap.reveal_around(room_idx, player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
+    let mut title_card = TitleCard::new(init_room.area_name);
     title_card.trigger();
+    let mut transition = TransitionController::new();
+    let mut pending_area_name: Option<&'static str> = None;
 
     let mut events = Vec::with_capacity(16);
     let mut dash_ghost_timer = 0.0f32;
@@ -145,10 +139,23 @@ async fn main() {
         }
 
         if input.reset_pressed {
-            player.reset_to(level.player_spawn.0, level.player_spawn.1);
-            for e in &mut enemies {
-                e.reset();
-            }
+            room_idx = 0;
+            let r0 = world.room(0);
+            let sp = r0.spawn_point("default");
+            grid = r0.grid.clone();
+            safe_points = r0.safe_points.clone();
+            enemies = r0.enemies.clone();
+            gates = r0.gates.clone();
+            world_w = grid.world_width();
+            world_h = grid.world_height();
+            pbr_arena.rebuild(&grid);
+            instanced.rebuild(&grid);
+            water.rebuild(&grid);
+            volumetric.rebuild(&grid);
+            water_waves = WaterWaveSim::new(&grid);
+            particles.clear();
+            player.reset_to(sp.x, sp.y);
+            player.facing = sp.facing;
             cape.reset(
                 vec2(player.aabb.center_x(), player.aabb.y + 15.0),
                 player.facing,
@@ -156,20 +163,91 @@ async fn main() {
             camera.snap_to(player.aabb.center_x(), player.aabb.center_y(), world_w, world_h);
             clock.reset();
             input.clear_buffers();
+            transition.reset();
+            pending_area_name = None;
             minimap.reset();
-            minimap.reveal_around(player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
+            minimap.reveal_around(0, player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
             foliage_wakes.reset();
-            water_waves.reset();
-            discovered_regions = [false; 5];
-            discovered_regions[0] = true;
-            title_card.show("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
+            active_biome_grade = ColorGradeParams::for_region(r0.biome_grade_id);
+            title_card.reset_to(r0.area_name);
         }
 
         // Fixed 120Hz simulation loop
         clock.push_frame_dt(frame_dt);
         while clock.pop_step() {
+            let (swap_req, entered_fade_in) = transition.step(FIXED_DT);
+            if let Some((target_id, spawn_id)) = swap_req {
+                if let Some(new_idx) = world.room_index(target_id) {
+                    room_idx = new_idx;
+                    let nr = world.room(room_idx);
+                    let sp = nr.spawn_point(spawn_id);
+                    grid = nr.grid.clone();
+                    safe_points = nr.safe_points.clone();
+                    enemies = nr.enemies.clone();
+                    gates = nr.gates.clone();
+                    world_w = grid.world_width();
+                    world_h = grid.world_height();
+
+                    // Explicit leak-free GPU instance/occlusion rebuild under full black fade
+                    pbr_arena.rebuild(&grid);
+                    instanced.rebuild(&grid);
+                    water.rebuild(&grid);
+                    volumetric.rebuild(&grid);
+                    water_waves = WaterWaveSim::new(&grid);
+                    foliage_wakes.reset();
+                    particles.clear();
+                    combat_light = CombatLight::default();
+                    hit_screen_flash = 0.0;
+
+                    player.aabb.x = sp.x;
+                    player.aabb.y = sp.y;
+                    player.vx = 0.0;
+                    player.vy = 0.0;
+                    player.facing = sp.facing;
+                    player.in_water = false;
+                    player.safe_respawn_x = sp.x;
+                    player.safe_respawn_y = sp.y;
+                    player.initial_spawn_x = sp.x;
+                    player.initial_spawn_y = sp.y;
+                    player.action = ActionState::Ready;
+                    player.locomotion = LocomotionState::Grounded;
+                    cape.reset(
+                        vec2(player.aabb.center_x() - player.facing as f32 * 4.0, player.aabb.y + 15.0),
+                        player.facing,
+                    );
+                    camera.snap_to(player.aabb.center_x(), player.aabb.center_y(), world_w, world_h);
+                    minimap.mark_visited(room_idx);
+                    minimap.reveal_around(
+                        room_idx,
+                        player.aabb.center_x(),
+                        player.aabb.center_y(),
+                        grid.tile_size,
+                    );
+                    pending_area_name = Some(nr.area_name);
+                }
+            }
+            if entered_fade_in {
+                if let Some(area) = pending_area_name.take() {
+                    title_card.show_if_new_area(area);
+                }
+            }
+
             if clock.consume_hitstop_tick() {
                 continue;
+            }
+
+            if transition.is_active() {
+                input.clear_buffers();
+                input.up_held = false;
+                input.down_held = false;
+                input.bind_pressed = false;
+                if let Some(wdir) = transition.auto_walk_dir() {
+                    input.move_x = wdir;
+                    player.facing = wdir;
+                } else {
+                    input.move_x = 0;
+                    continue;
+                }
             }
 
             events.clear();
@@ -333,7 +411,7 @@ async fn main() {
                             world_w,
                             world_h,
                         );
-                        title_card.show("THE  SILKEN  SANCTUM", "MOSSGROTTO  ENTRY");
+                        title_card.trigger();
                     }
                     PlayerEvent::WaterSplash { x, y, entering, speed } => {
                         audio.play_water_splash(entering, speed);
@@ -417,17 +495,15 @@ async fn main() {
                 }
             }
 
+            if !transition.is_active() {
+                transition.try_trigger(&player.aabb, &gates);
+            }
+
             input.decay_buffers();
         }
 
-        // Reveal fog-of-war minimap and announce newly discovered cavern regions
-        minimap.reveal_around(player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
-        let cur_col = (player.aabb.center_x() / grid.tile_size).max(0.0) as usize;
-        let (reg_id, reg_sub, reg_title) = region_for_col(cur_col);
-        if !discovered_regions[reg_id] {
-            discovered_regions[reg_id] = true;
-            title_card.show(reg_sub, reg_title);
-        }
+        // Reveal fog-of-war minimap for active room
+        minimap.reveal_around(room_idx, player.aabb.center_x(), player.aabb.center_y(), grid.tile_size);
 
         // Visual & VFX updates ALWAYS run (even during hitstop); springs/cloth/waves run at 120Hz above
         player.update_visuals(frame_dt, &tuning);
@@ -453,7 +529,8 @@ async fn main() {
         camera.update_shake(frame_dt);
 
         // Smoothly interpolate biome color grade and dynamic water proximity audio mix
-        let target_biome_grade = ColorGradeParams::for_region(reg_id);
+        let cur_biome = world.room(room_idx).biome_grade_id;
+        let target_biome_grade = ColorGradeParams::for_region(cur_biome);
         active_biome_grade = active_biome_grade.lerp(&target_biome_grade, (frame_dt * 2.2).clamp(0.0, 1.0));
 
         let p_col = (player.aabb.center_x() / grid.tile_size).floor() as isize;
@@ -474,7 +551,7 @@ async fn main() {
         } else {
             0.0
         };
-        audio.update_mix(frame_dt, water_proximity, player.in_water, debug.audio_mode);
+        audio.update_mix(frame_dt, water_proximity, player.in_water, cur_biome, debug.audio_mode);
 
         // --- RENDER ---
         let (rt_cam, _screen_cam, viewport, cam_rect) = camera.frame_cameras(scene_rt.clone());
@@ -537,6 +614,7 @@ async fn main() {
             &light_col,
         );
         draw_arena_overlays(&grid, time_sec, &textures, debug.show_intgrid);
+        draw_transition_gates(&gates, time_sec, &textures);
         draw_detailed_enemies(&enemies, time_sec, &textures, debug.show_hitboxes);
 
         particles.draw_ghosts();
@@ -664,8 +742,13 @@ async fn main() {
         if input.gamepad_connected {
             mm_y += 30.0;
         }
-        minimap.draw(&grid, &player, &enemies, time_sec, mm_y);
+        minimap.draw(&world, room_idx, &grid, &player, &enemies, time_sec, mm_y);
         title_card.draw();
+        draw_transition_overlay(
+            transition.fade_alpha(),
+            transition.show_loading_icon(),
+            time_sec,
+        );
         debug.draw_and_update(
             &mut tuning,
             &player,

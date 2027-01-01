@@ -570,6 +570,44 @@ impl InstancedEnvironment {
         }
     }
 
+    /// Leak-free room swap: explicitly deletes old foliage & spore instance VBOs before allocating new ones.
+    pub fn rebuild(&mut self, grid: &TileGrid) {
+        let mut foliage_instances = generate_foliage_instances(grid);
+        let mut spore_instances =
+            generate_spore_instances(grid.world_width(), grid.world_height(), 520);
+        let foliage_count = foliage_instances.len();
+        let spore_count = spore_instances.len();
+        if foliage_instances.is_empty() {
+            foliage_instances.push(FoliageInstance {
+                pos_size: [0.0; 4],
+                style: [0.0, 0.0, 0.0, -1.0],
+            });
+        }
+        if spore_instances.is_empty() {
+            spore_instances.push(SporeInstance {
+                seed: [0.0; 4],
+                color: [0.0; 4],
+            });
+        }
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = &mut *gl.quad_context;
+        ctx.delete_buffer(self.foliage_bindings.vertex_buffers[1]);
+        ctx.delete_buffer(self.spore_bindings.vertex_buffers[1]);
+        self.foliage_bindings.vertex_buffers[1] = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&foliage_instances),
+        );
+        self.spore_bindings.vertex_buffers[1] = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&spore_instances),
+        );
+        self.foliage_count = foliage_count;
+        self.spore_count = spore_count;
+    }
+
     pub fn draw_spores(
         &self,
         render_pass: Option<RenderPass>,

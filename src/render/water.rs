@@ -45,6 +45,7 @@ impl WaterWaveSim {
         }
     }
 
+    #[allow(dead_code)]
     pub fn reset(&mut self) {
         self.height = [0.0; WAVE_COLS];
         self.vel = [0.0; WAVE_COLS];
@@ -444,6 +445,28 @@ impl WaterRenderer {
             wave_tex,
             water_count,
         }
+    }
+
+    /// Leak-free room swap: deletes old water instance VBO before uploading new room's water tiles.
+    pub fn rebuild(&mut self, grid: &TileGrid) {
+        let mut instances = generate_water_instances(grid);
+        let water_count = instances.len();
+        if instances.is_empty() {
+            instances.push(WaterInstance {
+                rect: [0.0; 4],
+                flags: [0.0; 4],
+            });
+        }
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = &mut *gl.quad_context;
+        ctx.delete_buffer(self.bindings.vertex_buffers[1]);
+        self.bindings.vertex_buffers[1] = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&instances),
+        );
+        self.water_count = water_count;
     }
 
     pub fn upload_waves(&self, bytes: &[u8; WAVE_COLS * 4]) {

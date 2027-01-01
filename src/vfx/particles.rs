@@ -132,6 +132,12 @@ impl ParticleSystem {
         self.ribbon.push(vec2(x, y));
     }
 
+    pub fn clear(&mut self) {
+        self.particles.clear();
+        self.ghosts.clear();
+        self.ribbon = DashRibbon::default();
+    }
+
     fn rand01(&mut self) -> f32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (self.seed >> 8) as f32 / (1u32 << 24) as f32

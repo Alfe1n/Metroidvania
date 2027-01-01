@@ -776,6 +776,30 @@ impl PbrArenaRenderer {
         }
     }
 
+    /// Leak-free room swap: deletes old instance VBO and uploads the new room's tile instances.
+    pub fn rebuild(&mut self, grid: &TileGrid) {
+        let mut instances = generate_pbr_tile_instances(grid);
+        let tile_count = instances.len();
+        if instances.is_empty() {
+            instances.push(PbrTileInstance {
+                rect: [0.0, 0.0, 0.0, 0.0],
+                uv_rect: [0.0, 0.0, 0.0, 0.0],
+                tint_ao: [1.0, 1.0, 1.0, 1.0],
+            });
+        }
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = &mut *gl.quad_context;
+        let old_buf = self.bindings.vertex_buffers[1];
+        ctx.delete_buffer(old_buf);
+        self.bindings.vertex_buffers[1] = ctx.new_buffer(
+            BufferType::VertexBuffer,
+            BufferUsage::Immutable,
+            BufferSource::slice(&instances),
+        );
+        self.tile_count = tile_count;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,

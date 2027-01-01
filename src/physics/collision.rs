@@ -10,6 +10,7 @@ pub enum TileKind {
 }
 
 impl TileKind {
+    #[allow(dead_code)]
     pub fn from_int_grid(val: i32) -> Self {
         match val {
             1 => Self::Solid,

@@ -444,6 +444,21 @@ impl VolumetricRenderer {
         }
     }
 
+    /// Leak-free room swap: explicitly deletes old occlusion texture before uploading new room's map.
+    pub fn rebuild(&mut self, grid: &TileGrid) {
+        let (occ_w, occ_h, occ_bytes) = generate_occlusion_map(grid);
+        let mut gl = unsafe { get_internal_gl() };
+        gl.flush();
+        let ctx = &mut *gl.quad_context;
+        ctx.delete_texture(self._occ_tex);
+        let occ_tex = ctx.new_texture_from_rgba8(occ_w, occ_h, &occ_bytes);
+        ctx.texture_set_filter(occ_tex, FilterMode::Linear, MipmapFilterMode::None);
+        self._occ_tex = occ_tex;
+        self.raymarch_bindings.images[0] = occ_tex;
+        self.world_w = grid.world_width();
+        self.world_h = grid.world_height();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &self,
