@@ -1,4 +1,5 @@
 use crate::enemy::{EnemyKind, EnemySpawnDef};
+use crate::level::progress::*;
 use crate::physics::aabb::Aabb;
 use crate::physics::collision::{TileGrid, TileKind};
 
@@ -84,6 +85,70 @@ impl CheckpointState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeverDef {
+    #[allow(dead_code)]
+    pub id: &'static str,
+    pub flag_id: u8,
+    pub gate_flag_id: u8,
+    pub x: f32,
+    pub floor_y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GateDef {
+    #[allow(dead_code)]
+    pub id: &'static str,
+    pub flag_id: u8,
+    pub col: usize,
+    pub row_top: usize,
+    pub row_bottom: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BreakableWallDef {
+    #[allow(dead_code)]
+    pub id: &'static str,
+    pub flag_id: u8,
+    pub col: usize,
+    pub row_top: usize,
+    pub row_bottom: usize,
+    pub max_hp: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropKind {
+    CeramicUrn,
+    MossCrystal,
+    RosaryReliquary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DestructiblePropDef {
+    #[allow(dead_code)]
+    pub id: &'static str,
+    pub flag_id: u8,
+    pub kind: PropKind,
+    pub x: f32,
+    pub floor_y: f32,
+    pub drop_count: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoreTabletDef {
+    pub id: &'static str,
+    pub x: f32,
+    pub floor_y: f32,
+    pub title: &'static str,
+    pub lines: [&'static str; 3],
+}
+
+impl LoreTabletDef {
+    pub fn interact_rect(&self) -> Aabb {
+        Aabb::new(self.x - 36.0, self.floor_y - 54.0, 72.0, 54.0)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomDef {
     pub id: &'static str,
@@ -95,6 +160,11 @@ pub struct RoomDef {
     pub spawns: Vec<SpawnPoint>,
     pub gates: Vec<TransitionGate>,
     pub benches: Vec<BenchDef>,
+    pub levers: Vec<LeverDef>,
+    pub shortcut_gates: Vec<GateDef>,
+    pub breakable_walls: Vec<BreakableWallDef>,
+    pub props: Vec<DestructiblePropDef>,
+    pub lore_tablets: Vec<LoreTabletDef>,
     pub safe_points: Vec<(f32, f32)>,
     pub enemy_spawns: Vec<EnemySpawnDef>,
 }
@@ -229,15 +299,16 @@ fn build_mossgrotto_depths() -> RoomDef {
     // Shallow reflective brook with stepping island
     fill_rect(&mut t, 13, 20, 18, 19, TileKind::Water);
     fill_rect(&mut t, 16, 17, 18, 18, TileKind::Solid);
-    // Ledges & OneWay platforms
-    fill_rect(&mut t, 3, 9, 12, 12, TileKind::Solid);
+    // Ledges & OneWay platforms (upper-left secret alcove behind breakable wall at col 5)
+    fill_rect(&mut t, 1, 9, 12, 12, TileKind::Solid);
+    fill_rect(&mut t, 1, 5, 8, 8, TileKind::Solid);
     fill_rect(&mut t, 10, 13, 12, 12, TileKind::OneWay);
     fill_rect(&mut t, 9, 11, 15, 15, TileKind::Solid);
     fill_rect(&mut t, 15, 19, 14, 14, TileKind::OneWay);
     fill_rect(&mut t, 24, 30, 13, 13, TileKind::Solid);
 
     let enemy_spawns = vec![
-        EnemySpawnDef { id: 1, kind: EnemyKind::MossStalker, x: 200.0, y: 12.0 * TILE_SIZE - 28.0 },
+        EnemySpawnDef { id: 1, kind: EnemyKind::MossStalker, x: 255.0, y: 12.0 * TILE_SIZE - 28.0 },
         EnemySpawnDef { id: 2, kind: EnemyKind::MossStalker, x: 920.0, y: FLOOR_Y - 28.0 },
         EnemySpawnDef { id: 3, kind: EnemyKind::PogoOrb, x: 680.0, y: 390.0 },
         EnemySpawnDef { id: 4, kind: EnemyKind::SporeWasp, x: 720.0, y: 500.0 },
@@ -268,6 +339,78 @@ fn build_mossgrotto_depths() -> RoomDef {
             floor_y: FLOOR_Y,
             seat_facing: 1,
         }],
+        levers: vec![LeverDef {
+            id: "r1_shortcut_lever",
+            flag_id: FLAG_LEVER_MOSSGROTTO_SHORTCUT,
+            gate_flag_id: FLAG_GATE_MOSSGROTTO_SHORTCUT,
+            x: 1016.0,
+            floor_y: FLOOR_Y,
+        }],
+        shortcut_gates: vec![GateDef {
+            id: "r1_shortcut_gate",
+            flag_id: FLAG_GATE_MOSSGROTTO_SHORTCUT,
+            col: 24,
+            row_top: 14,
+            row_bottom: 17,
+        }],
+        breakable_walls: vec![BreakableWallDef {
+            id: "r1_secret_wall",
+            flag_id: FLAG_WALL_MOSSGROTTO_SECRET,
+            col: 5,
+            row_top: 9,
+            row_bottom: 11,
+            max_hp: 3,
+        }],
+        props: vec![
+            DestructiblePropDef {
+                id: "r1_urn",
+                flag_id: FLAG_PROP_R1_URN,
+                kind: PropKind::CeramicUrn,
+                x: 268.0,
+                floor_y: FLOOR_Y,
+                drop_count: 3,
+            },
+            DestructiblePropDef {
+                id: "r1_crystal",
+                flag_id: FLAG_PROP_R1_CRYSTAL,
+                kind: PropKind::MossCrystal,
+                x: 324.0,
+                floor_y: FLOOR_Y,
+                drop_count: 3,
+            },
+            DestructiblePropDef {
+                id: "r1_secret_reliquary",
+                flag_id: FLAG_PROP_R1_RELIQUARY,
+                kind: PropKind::RosaryReliquary,
+                x: 92.0,
+                floor_y: 12.0 * TILE_SIZE,
+                drop_count: 5,
+            },
+        ],
+        lore_tablets: vec![
+            LoreTabletDef {
+                id: "r1_sanctuary_tablet",
+                x: 392.0,
+                floor_y: FLOOR_Y,
+                title: "THE SILKEN SANCTUARY",
+                lines: [
+                    "Pilgrims who tread beneath the mossy vault",
+                    "may bind their shattered threads beside the lamp,",
+                    "for only silk remembers where the needle rests.",
+                ],
+            },
+            LoreTabletDef {
+                id: "r1_secret_tablet",
+                x: 152.0,
+                floor_y: 12.0 * TILE_SIZE,
+                title: "ELEGY OF THE GROTTO",
+                lines: [
+                    "Before the iron gate fell silent in the dark,",
+                    "we sealed our crimson beads behind cracked stone,",
+                    "awaiting one whose blade still cuts the moss.",
+                ],
+            },
+        ],
         safe_points: vec![(200.0, FLOOR_Y), (1040.0, FLOOR_Y)],
         enemy_spawns,
     }
@@ -284,7 +427,8 @@ fn build_sunlit_crossing() -> RoomDef {
     fill_rect(&mut t, 11, 16, 14, 14, TileKind::OneWay);
     fill_rect(&mut t, 20, 25, 14, 14, TileKind::OneWay);
     fill_rect(&mut t, 5, 8, 13, 13, TileKind::Solid);
-    fill_rect(&mut t, 29, 32, 13, 13, TileKind::Solid);
+    fill_rect(&mut t, 29, 36, 13, 13, TileKind::Solid);
+    fill_rect(&mut t, 32, 36, 9, 9, TileKind::Solid);
 
     let enemy_spawns = vec![
         EnemySpawnDef { id: 10, kind: EnemyKind::MossStalker, x: 300.0, y: FLOOR_Y - 28.0 },
@@ -308,6 +452,53 @@ fn build_sunlit_crossing() -> RoomDef {
             right_gate("bonebottom_outskirts", "from_left"),
         ],
         benches: Vec::new(),
+        levers: Vec::new(),
+        shortcut_gates: Vec::new(),
+        breakable_walls: vec![BreakableWallDef {
+            id: "r2_secret_wall",
+            flag_id: FLAG_WALL_SUNLIT_CACHE,
+            col: 32,
+            row_top: 10,
+            row_bottom: 12,
+            max_hp: 3,
+        }],
+        props: vec![
+            DestructiblePropDef {
+                id: "r2_crystal",
+                flag_id: FLAG_PROP_R2_CRYSTAL,
+                kind: PropKind::MossCrystal,
+                x: 360.0,
+                floor_y: FLOOR_Y,
+                drop_count: 3,
+            },
+            DestructiblePropDef {
+                id: "r2_urn",
+                flag_id: FLAG_PROP_R2_URN,
+                kind: PropKind::CeramicUrn,
+                x: 1090.0,
+                floor_y: FLOOR_Y,
+                drop_count: 3,
+            },
+            DestructiblePropDef {
+                id: "r2_reliquary",
+                flag_id: FLAG_PROP_R2_RELIQUARY,
+                kind: PropKind::RosaryReliquary,
+                x: 1380.0,
+                floor_y: 13.0 * TILE_SIZE,
+                drop_count: 5,
+            },
+        ],
+        lore_tablets: vec![LoreTabletDef {
+            id: "r2_crossing_tablet",
+            x: 245.0,
+            floor_y: FLOOR_Y,
+            title: "SUNLIT CROSSING",
+            lines: [
+                "Gold light spills across the twin reflecting pools,",
+                "where lanterns still swing on threads spun high.",
+                "Beyond lies Bonebottom, quiet with old shells.",
+            ],
+        }],
         safe_points: vec![(220.0, FLOOR_Y), (1260.0, FLOOR_Y)],
         enemy_spawns,
     }
@@ -354,6 +545,38 @@ fn build_bonebottom_outskirts() -> RoomDef {
             floor_y: FLOOR_Y,
             seat_facing: 1,
         }],
+        levers: Vec::new(),
+        shortcut_gates: Vec::new(),
+        breakable_walls: Vec::new(),
+        props: vec![
+            DestructiblePropDef {
+                id: "r3_urn",
+                flag_id: FLAG_PROP_R3_URN,
+                kind: PropKind::CeramicUrn,
+                x: 325.0,
+                floor_y: FLOOR_Y,
+                drop_count: 3,
+            },
+            DestructiblePropDef {
+                id: "r3_reliquary",
+                flag_id: FLAG_PROP_R3_RELIQUARY,
+                kind: PropKind::RosaryReliquary,
+                x: 1245.0,
+                floor_y: FLOOR_Y,
+                drop_count: 4,
+            },
+        ],
+        lore_tablets: vec![LoreTabletDef {
+            id: "r3_chasm_tablet",
+            x: 270.0,
+            floor_y: FLOOR_Y,
+            title: "THE BONE CHASM",
+            lines: [
+                "Crimson thorns guard the forgotten terraces.",
+                "Strike downward with steady needle and spirit",
+                "to dance across the lantern light unharmed.",
+            ],
+        }],
         safe_points: vec![(220.0, FLOOR_Y), (780.0, 17.0 * TILE_SIZE), (1280.0, FLOOR_Y)],
         enemy_spawns,
     }
@@ -386,6 +609,11 @@ fn build_bonebottom_sanctum() -> RoomDef {
         spawns: vec![spawn_from_left()],
         gates: vec![left_gate("bonebottom_outskirts", "from_right")],
         benches: Vec::new(),
+        levers: Vec::new(),
+        shortcut_gates: Vec::new(),
+        breakable_walls: Vec::new(),
+        props: Vec::new(),
+        lore_tablets: Vec::new(),
         safe_points: vec![(220.0, FLOOR_Y), (760.0, 16.0 * TILE_SIZE)],
         enemy_spawns,
     }

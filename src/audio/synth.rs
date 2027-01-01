@@ -657,6 +657,77 @@ pub fn gen_player_death() -> Vec<u8> {
     encode_wav_mono_i16(&samples)
 }
 
+/// Metallic ratchet clank + stone grind played when a shortcut Lever opens an iron Gate.
+pub fn gen_lever_gate() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.42) as usize;
+    let mut seed = 0x9988_7766u32;
+    let mut svf = Svf::default();
+    let mut phase = 0.0f32;
+    let mut samples = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        phase += TAU * (340.0 + 180.0 * (1.0 - t)) / SAMPLE_RATE as f32;
+        let clank = phase.sin() * (1.0 - t * 3.8).max(0.0).powf(2.5) * 0.45;
+        let noise = lcg_noise(&mut seed);
+        let (_, grind, _) = svf.step(noise, 260.0 + 180.0 * t, 1.8);
+        let grind_env = (t * 8.0).min(1.0) * (1.0 - t).powf(1.4);
+        samples[i] = (clank + grind * 0.48 * grind_env).clamp(-0.95, 0.95);
+    }
+    apply_cavern_tail(&mut samples, 0.30);
+    encode_wav_mono_i16(&samples)
+}
+
+/// Crisp fractured stone impact played when cracking a Breakable Wall.
+pub fn gen_stone_crack() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.16) as usize;
+    let mut seed = 0x4567_89ABu32;
+    let mut svf = Svf::default();
+    let mut samples = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let noise = lcg_noise(&mut seed);
+        let (low, band, _) = svf.step(noise, 480.0 * (1.0 - t * 0.45), 1.4);
+        let env = (1.0 - t).powf(3.0);
+        samples[i] = ((low * 0.55 + band * 0.65) * env).clamp(-0.95, 0.95);
+    }
+    apply_cavern_tail(&mut samples, 0.24);
+    encode_wav_mono_i16(&samples)
+}
+
+/// Heavy stone collapse burst played when a Breakable Wall shatters.
+pub fn gen_stone_shatter() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.44) as usize;
+    let mut seed = 0xBCDE_F012u32;
+    let mut svf = Svf::default();
+    let mut samples = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let noise = lcg_noise(&mut seed);
+        let (low, band, high) = svf.step(noise, 240.0 + (1.0 - t) * 520.0, 1.3);
+        let env = (1.0 - t).powf(1.8);
+        samples[i] = ((low * 0.62 + band * 0.45 + high * 0.18) * env).clamp(-0.95, 0.95);
+    }
+    apply_cavern_tail(&mut samples, 0.36);
+    encode_wav_mono_i16(&samples)
+}
+
+/// Delicate high crystal/bead chime played when picking up Rosaries.
+pub fn gen_currency_pickup() -> Vec<u8> {
+    let n = (SAMPLE_RATE as f32 * 0.18) as usize;
+    let mut p1 = 0.0f32;
+    let mut p2 = 0.0f32;
+    let mut samples = vec![0.0f32; n];
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        p1 += TAU * 1174.66 / SAMPLE_RATE as f32; // D6
+        p2 += TAU * 1760.00 / SAMPLE_RATE as f32; // A6
+        let env = (t * 45.0).min(1.0) * (1.0 - t).powf(2.6);
+        samples[i] = ((p1.sin() * 0.32 + p2.sin() * 0.16) * env).clamp(-0.95, 0.95);
+    }
+    apply_cavern_tail(&mut samples, 0.25);
+    encode_wav_mono_i16(&samples)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

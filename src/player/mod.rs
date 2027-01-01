@@ -104,7 +104,10 @@ pub struct Player {
     pub mask_shake_timer: f32,
     pub bind_flash_timer: f32,
     pub damage_vignette_timer: f32,
+    pub currency_pulse_timer: f32,
     pub respawn_fade_timer: f32,
+    pub slash_seq: u32,
+    pub active_lore: Option<crate::level::world_graph::LoreTabletDef>,
 
     // Procedural kinematics & continuous pose blending (120Hz fixed timestep)
     pub squash_spring: Spring1D,
@@ -172,7 +175,10 @@ impl Player {
             mask_shake_timer: 0.0,
             bind_flash_timer: 0.0,
             damage_vignette_timer: 0.0,
+            currency_pulse_timer: 0.0,
             respawn_fade_timer: 0.0,
+            slash_seq: 0,
+            active_lore: None,
             squash_spring: Spring1D::default(),
             lean_spring: Spring1D::default(),
             run_blend: 0.0,
@@ -249,7 +255,10 @@ impl Player {
         self.mask_shake_timer = 0.0;
         self.bind_flash_timer = 0.0;
         self.damage_vignette_timer = 0.0;
+        self.currency_pulse_timer = 0.0;
         self.respawn_fade_timer = 0.0;
+        self.slash_seq = 0;
+        self.active_lore = None;
     }
 
     pub fn step_sim(
@@ -300,7 +309,7 @@ impl Player {
         // Bind / Heal channel (Silksong spool mechanic: 0.75s channel -> 60 silk -> +1 ivory mask)
         if !matches!(
             self.locomotion,
-            LocomotionState::Dead { .. } | LocomotionState::Resting { .. }
+            LocomotionState::Dead { .. } | LocomotionState::Resting { .. } | LocomotionState::Inspecting
         ) && input.bind_pressed
             && self.silk >= 60.0
             && self.hp < self.max_hp
@@ -326,11 +335,11 @@ impl Player {
             });
         }
 
-        // Spike body hazard check (skip when resting at a safe Bench or already Dead)
+        // Spike body hazard check (skip when resting at a safe Bench, Inspecting lore, or already Dead)
         let hurtbox = self.aabb.inset(3.0, 4.0);
         if !matches!(
             self.locomotion,
-            LocomotionState::Dead { .. } | LocomotionState::Resting { .. }
+            LocomotionState::Dead { .. } | LocomotionState::Resting { .. } | LocomotionState::Inspecting
         ) && self.invuln_timer <= 0.0
             && grid.overlaps_spike(&hurtbox)
         {
@@ -359,7 +368,7 @@ impl Player {
         // Enemy contact & active melee attack hitbox hazard
         if !matches!(
             self.locomotion,
-            LocomotionState::Dead { .. } | LocomotionState::Resting { .. }
+            LocomotionState::Dead { .. } | LocomotionState::Resting { .. } | LocomotionState::Inspecting
         ) && self.invuln_timer <= 0.0
         {
             for e in enemies.iter() {
@@ -619,6 +628,43 @@ impl Player {
         }
     }
 
+    pub fn try_interact_lore(
+        &mut self,
+        tablets: &[crate::level::world_graph::LoreTabletDef],
+        input: &mut InputState,
+    ) -> bool {
+        if self.locomotion == LocomotionState::Inspecting {
+            if input.up_pressed || input.jump_buffer_ticks > 0 || input.slash_buffer_ticks > 0 {
+                input.up_pressed = false;
+                input.consume_jump();
+                input.consume_slash();
+                self.active_lore = None;
+                self.locomotion = LocomotionState::Grounded;
+                return true;
+            }
+            return false;
+        }
+        if !input.up_pressed
+            || self.locomotion != LocomotionState::Grounded
+            || self.action != ActionState::Ready
+        {
+            return false;
+        }
+        let Some(tablet) = tablets
+            .iter()
+            .copied()
+            .find(|t| self.aabb.overlaps(&t.interact_rect()))
+        else {
+            return false;
+        };
+        input.up_pressed = false;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.active_lore = Some(tablet);
+        self.locomotion = LocomotionState::Inspecting;
+        true
+    }
+
     pub fn death_fade_alpha(&self) -> f32 {
         if !matches!(self.locomotion, LocomotionState::Dead { .. }) {
             return 0.0;
@@ -634,6 +680,7 @@ impl Player {
         self.mask_shake_timer = (self.mask_shake_timer - dt).max(0.0);
         self.bind_flash_timer = (self.bind_flash_timer - dt).max(0.0);
         self.damage_vignette_timer = (self.damage_vignette_timer - dt).max(0.0);
+        self.currency_pulse_timer = (self.currency_pulse_timer - dt).max(0.0);
         self.respawn_fade_timer = (self.respawn_fade_timer - dt).max(0.0);
     }
 

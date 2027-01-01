@@ -19,6 +19,7 @@ pub enum LocomotionState {
         bench_floor_y: f32,
         seat_facing: i8,
     },
+    Inspecting,
     Dead {
         timer: f32,
         duration: f32,
@@ -37,6 +38,7 @@ impl LocomotionState {
             Self::Dash { .. } => "Dash",
             Self::Binding { .. } => "Binding",
             Self::Resting { .. } => "Resting",
+            Self::Inspecting => "Inspecting",
             Self::Dead { .. } => "Dead",
             Self::HurtStun { .. } => "HurtStun",
         }

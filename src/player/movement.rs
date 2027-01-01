@@ -153,6 +153,13 @@ pub fn update_locomotion(
         }
     }
 
+    // Handle Inspecting Lore Tablet (holds movement cleanly until dismissed)
+    if player.locomotion == LocomotionState::Inspecting {
+        player.vx = 0.0;
+        player.vy = 0.0;
+        return;
+    }
+
     // Handle HurtStun first (no input cancels during brief stun)
     if let LocomotionState::HurtStun { timer } = player.locomotion {
         let next = timer - dt;

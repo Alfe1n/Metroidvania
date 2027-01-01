@@ -54,7 +54,7 @@ pub fn update_action(
 ) -> bool {
     let mut trigger_hitstop = false;
 
-    // Cannot start a slash while dashing, hurt-stunned, mantling, binding, resting, or dead
+    // Cannot start a slash while dashing, hurt-stunned, mantling, binding, resting, inspecting, or dead
     if matches!(
         player.locomotion,
         LocomotionState::Dash { .. }
@@ -62,6 +62,7 @@ pub fn update_action(
             | LocomotionState::LedgeMantle { .. }
             | LocomotionState::Binding { .. }
             | LocomotionState::Resting { .. }
+            | LocomotionState::Inspecting
             | LocomotionState::Dead { .. }
     ) {
         return false;
@@ -82,6 +83,7 @@ pub fn update_action(
                 player.slash_arc_duration =
                     (tuning.slash_active_ms + tuning.slash_recovery_ms) / 1000.0;
                 player.slash_cooldown = tuning.slash_cooldown_ms / 1000.0;
+                player.slash_seq = player.slash_seq.wrapping_add(1).max(1);
                 player.slash_anticipation = 0.15;
                 player.squash_spring.val = -0.09;
                 player.squash_spring.vel = -0.8;
@@ -986,5 +988,117 @@ mod tests {
         assert_eq!(player.locomotion, LocomotionState::Grounded);
         assert!((player.aabb.x - cp.spawn_x).abs() < 0.01);
         assert!((player.aabb.y - cp.spawn_y).abs() < 0.01);
+    }
+
+    #[test]
+    fn lever_slash_opens_gate_and_persists_across_room_swap_and_bench_respawn() {
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let r0 = world.room(0);
+        let r1 = world.room(1);
+        let mut progress = crate::level::progress::WorldProgress::new();
+        let mut grid = r0.grid.clone();
+        let mut ia = crate::level::interactables::RoomInteractables::new();
+        ia.spawn_room(r0, &progress, &mut grid);
+
+        // Gate initially blocks col 24, row 14..=17
+        assert!(grid.is_solid_cell(24, 16));
+        let lever_rect = ia.levers[0].aabb;
+        let mut events = Vec::new();
+        assert!(ia.handle_slash(&lever_rect, 1, &mut grid, &mut progress, &mut events));
+        assert!(ia.levers[0].triggered);
+        assert!(ia.gates[0].open);
+        assert!(!grid.is_solid_cell(24, 16));
+
+        // Swap to Room 1 and back to Room 0 -> gate remains permanently open!
+        let mut grid1 = r1.grid.clone();
+        ia.spawn_room(r1, &progress, &mut grid1);
+        let mut grid0_re = r0.grid.clone();
+        ia.spawn_room(r0, &progress, &mut grid0_re);
+        assert!(ia.levers[0].triggered);
+        assert!(ia.gates[0].open);
+        assert!(!grid0_re.is_solid_cell(24, 16));
+    }
+
+    #[test]
+    fn breakable_wall_shatters_after_hits_and_persists_across_room_swap() {
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let r0 = world.room(0);
+        let r1 = world.room(1);
+        let mut progress = crate::level::progress::WorldProgress::new();
+        let mut grid = r0.grid.clone();
+        let mut ia = crate::level::interactables::RoomInteractables::new();
+        ia.spawn_room(r0, &progress, &mut grid);
+
+        let wall_box = ia.walls[0].aabb;
+        let col = ia.walls[0].def.col as isize;
+        let row = ia.walls[0].def.row_top as isize;
+        assert!(grid.is_solid_cell(col, row));
+
+        let mut events = Vec::new();
+        // Same slash_id twice must only count once
+        assert!(ia.handle_slash(&wall_box, 1, &mut grid, &mut progress, &mut events));
+        assert!(!ia.handle_slash(&wall_box, 1, &mut grid, &mut progress, &mut events));
+        assert_eq!(ia.walls[0].hp, 2);
+        assert!(grid.is_solid_cell(col, row));
+
+        assert!(ia.handle_slash(&wall_box, 2, &mut grid, &mut progress, &mut events));
+        assert_eq!(ia.walls[0].hp, 1);
+        assert!(ia.handle_slash(&wall_box, 3, &mut grid, &mut progress, &mut events));
+        assert!(ia.walls[0].broken);
+        assert!(!grid.is_solid_cell(col, row));
+
+        // Swap out and back -> wall stays shattered
+        let mut grid1 = r1.grid.clone();
+        ia.spawn_room(r1, &progress, &mut grid1);
+        let mut grid0_re = r0.grid.clone();
+        ia.spawn_room(r0, &progress, &mut grid0_re);
+        assert!(ia.walls[0].broken);
+        assert!(!grid0_re.is_solid_cell(col, row));
+    }
+
+    #[test]
+    fn destructible_prop_drops_currency_and_updates_persistent_rosaries() {
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let r0 = world.room(0);
+        let mut progress = crate::level::progress::WorldProgress::new();
+        let mut grid = r0.grid.clone();
+        let mut ia = crate::level::interactables::RoomInteractables::new();
+        ia.spawn_room(r0, &progress, &mut grid);
+
+        let prop_box = ia.props[0].aabb;
+        let mut events = Vec::new();
+        assert!(ia.handle_slash(&prop_box, 1, &mut grid, &mut progress, &mut events));
+        assert!(ia.props[0].broken);
+        let active_drops = ia.pickups.iter().filter(|p| p.active).count();
+        assert_eq!(active_drops, ia.props[0].def.drop_count as usize);
+
+        // Advance simulation with player standing near drops -> pickups magnetize and add to progress.rosaries
+        let player_box = Aabb::new(prop_box.x - 16.0, prop_box.y - 16.0, 24.0, 44.0);
+        for _ in 0..90 {
+            ia.update_sim(FIXED_DT, &grid, &player_box, &mut progress, &mut events);
+        }
+        assert!(progress.rosaries >= (ia.props[0].def.drop_count as u32) * 5);
+    }
+
+    #[test]
+    fn lore_tablet_inspect_opens_and_closes_cleanly() {
+        let tuning = TuningParams::default();
+        let world = crate::level::world_graph::WorldGraph::new_vertical_slice();
+        let r0 = world.room(0);
+        let tablet = r0.lore_tablets[0];
+        let mut player = Player::new(tablet.x - 12.0, tablet.floor_y - 44.0, &tuning);
+        player.locomotion = LocomotionState::Grounded;
+        let mut input = InputState::new();
+
+        input.up_pressed = true;
+        assert!(player.try_interact_lore(&r0.lore_tablets, &mut input));
+        assert_eq!(player.locomotion, LocomotionState::Inspecting);
+        assert!(player.active_lore.is_some());
+
+        // Close with Jump
+        input.jump_buffer_ticks = 6;
+        assert!(player.try_interact_lore(&r0.lore_tablets, &mut input));
+        assert_eq!(player.locomotion, LocomotionState::Grounded);
+        assert!(player.active_lore.is_none());
     }
 }

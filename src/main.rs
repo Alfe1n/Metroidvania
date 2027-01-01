@@ -17,6 +17,8 @@ use core::timestep::{SimClock, FIXED_DT};
 use core::tuning::TuningParams;
 use debug::overlay::DebugOverlay;
 use enemy::{EnemyKind, EnemyPool};
+use level::interactables::{InteractEvent, RoomInteractables};
+use level::progress::WorldProgress;
 use level::transition::{SwapTarget, TransitionController};
 use level::world_graph::{CheckpointState, WorldGraph};
 use player::combat::slash_hitbox;
@@ -28,6 +30,7 @@ use render::camera::GameCamera;
 use render::color_grading::{ColorGradeParams, ColorGradingRenderer};
 use render::enemies::{build_enemies_pbr_mesh, draw_enemies_overlays};
 use render::instancing::{FoliageWakeSim, InstancedEnvironment};
+use render::interactables::{build_interactables_pbr_mesh, draw_interactables_overlays};
 use render::pbr::PbrArenaRenderer;
 use render::player::{
     build_silk_knight_mesh, compute_needle_pommel, draw_player_aura, PlayerVisualSnapshot,
@@ -40,7 +43,8 @@ use render::world::{
     draw_arena_overlays, draw_foreground_depth, draw_parallax_backdrop, draw_transition_gates,
 };
 use ui::hud::{
-    draw_damage_vignette, draw_silksong_hud, draw_transition_overlay, TitleCard, WorldMinimap,
+    draw_damage_vignette, draw_lore_overlay, draw_silksong_hud, draw_transition_overlay, TitleCard,
+    WorldMinimap,
 };
 use vfx::particles::ParticleSystem;
 use vfx::slash::{draw_slash_arc, CombatLight};
@@ -69,6 +73,9 @@ async fn main() {
     let mut safe_points = init_room.safe_points.clone();
     let mut benches = init_room.benches.clone();
     let mut checkpoint = CheckpointState::initial(&world);
+    let mut progress = WorldProgress::new();
+    let mut interactables = RoomInteractables::new();
+    interactables.spawn_room(init_room, &progress, &mut grid);
     let mut enemy_pool = EnemyPool::new();
     enemy_pool.spawn_room(&init_room.enemy_spawns);
     let mut gates = init_room.gates.clone();
@@ -116,10 +123,13 @@ async fn main() {
 
     let mut events = Vec::with_capacity(16);
     let mut enemy_events = Vec::with_capacity(16);
+    let mut interact_events = Vec::with_capacity(16);
     let mut dash_ghost_timer = 0.0f32;
     let mut foliage_wake_timer = 0.0f32;
     let mut bind_thread_timer = 0.0f32;
     let mut bench_prompt_alpha = 0.0f32;
+    let mut inspect_prompt_alpha = 0.0f32;
+    let mut lore_overlay_alpha = 0.0f32;
     let mut time_sec = 0.0f32;
     let mut combat_light = CombatLight::default();
     let mut hit_screen_flash = 0.0f32;
@@ -156,9 +166,13 @@ async fn main() {
             safe_points = r0.safe_points.clone();
             benches = r0.benches.clone();
             checkpoint = CheckpointState::initial(&world);
+            progress.reset();
+            interactables.spawn_room(r0, &progress, &mut grid);
             enemy_pool.spawn_room(&r0.enemy_spawns);
             gates = r0.gates.clone();
             bench_prompt_alpha = 0.0;
+            inspect_prompt_alpha = 0.0;
+            lore_overlay_alpha = 0.0;
             world_w = grid.world_width();
             world_h = grid.world_height();
             pbr_arena.rebuild(&grid);
@@ -200,6 +214,7 @@ async fn main() {
                     grid = nr.grid.clone();
                     safe_points = nr.safe_points.clone();
                     benches = nr.benches.clone();
+                    interactables.spawn_room(nr, &progress, &mut grid);
                     enemy_pool.spawn_room(&nr.enemy_spawns);
                     gates = nr.gates.clone();
                     world_w = grid.world_width();
@@ -216,6 +231,9 @@ async fn main() {
                     combat_light = CombatLight::default();
                     hit_screen_flash = 0.0;
                     bench_prompt_alpha = 0.0;
+                    inspect_prompt_alpha = 0.0;
+                    lore_overlay_alpha = 0.0;
+                    player.active_lore = None;
 
                     match swap_target {
                         SwapTarget::Gate { spawn_id, .. } => {
@@ -280,19 +298,21 @@ async fn main() {
 
             events.clear();
             if !transition.is_active() {
-                if player
-                    .try_rest_at_bench(
-                        world.room(room_idx).id,
-                        &benches,
-                        &mut input,
-                        &mut checkpoint,
-                        &mut events,
-                    )
-                    .is_some()
+                if !player.try_interact_lore(&interactables.tablets, &mut input)
+                    && player
+                        .try_rest_at_bench(
+                            world.room(room_idx).id,
+                            &benches,
+                            &mut input,
+                            &mut checkpoint,
+                            &mut events,
+                        )
+                        .is_some()
                 {
                     enemy_pool.reset_all();
                 }
             }
+            let prev_rosaries = player.rosaries;
             let hitstop = player.step_sim(
                 FIXED_DT,
                 &mut input,
@@ -302,6 +322,69 @@ async fn main() {
                 &tuning,
                 &mut events,
             );
+            if player.rosaries > prev_rosaries {
+                progress.add_rosaries(player.rosaries - prev_rosaries);
+                player.currency_pulse_timer = 0.28;
+            }
+
+            // World interactable slash checks (Lever, Breakable Wall, Destructible Props)
+            let mut interact_hitstop = false;
+            if let ActionState::SlashActive { dir, .. } = &player.action {
+                let hb = slash_hitbox(&player.aabb, *dir);
+                if interactables.handle_slash(
+                    &hb,
+                    player.slash_seq,
+                    &mut grid,
+                    &mut progress,
+                    &mut interact_events,
+                ) {
+                    interact_hitstop = true;
+                }
+            }
+            interactables.update_sim(
+                FIXED_DT,
+                &grid,
+                &player.aabb,
+                &mut progress,
+                &mut interact_events,
+            );
+            player.rosaries = progress.rosaries;
+            for ie in interact_events.drain(..) {
+                match ie {
+                    InteractEvent::LeverTriggered { x, y } => {
+                        audio.play_lever_gate();
+                        particles.spawn_hit_sparks(x, y, 10, Color::new(1.0, 0.88, 0.56, 1.0));
+                        combat_light.trigger(x, y, [1.0, 0.86, 0.52], 6.0, 260.0, 0.24);
+                    }
+                    InteractEvent::GateOpened { x, y } => {
+                        camera.add_shake(0.32, vec2(0.0, 1.0));
+                        particles.spawn_dust(x, y + 36.0, 10, 90.0);
+                    }
+                    InteractEvent::WallCracked { x, y, .. } => {
+                        audio.play_stone_crack();
+                        camera.add_shake(0.24, vec2(player.facing as f32, 0.0));
+                        particles.spawn_dust(x, y, 8, 120.0);
+                        particles.spawn_chitin_burst(x, y, false, false);
+                    }
+                    InteractEvent::WallShattered { x, y } => {
+                        audio.play_stone_shatter();
+                        camera.add_shake(0.65, vec2(player.facing as f32, 0.0));
+                        particles.spawn_dust(x, y, 16, 180.0);
+                        particles.spawn_chitin_burst(x, y, false, true);
+                        combat_light.trigger(x, y, [0.95, 0.90, 0.78], 7.5, 320.0, 0.28);
+                    }
+                    InteractEvent::PropShattered { x, y, kind } => {
+                        audio.play_stone_crack();
+                        let is_crystal = kind == level::world_graph::PropKind::MossCrystal;
+                        particles.spawn_chitin_burst(x, y, is_crystal, false);
+                        particles.spawn_dust(x, y, 6, 95.0);
+                    }
+                    InteractEvent::CurrencyPickedUp { .. } => {
+                        audio.play_currency_pickup();
+                        player.currency_pulse_timer = 0.28;
+                    }
+                }
+            }
 
             enemy_events.clear();
             enemy_pool.update_sim(
@@ -520,9 +603,11 @@ async fn main() {
                 }
             }
 
-            if hitstop {
+            if hitstop || interact_hitstop {
                 clock.trigger_hitstop(if kill_hit {
                     tuning.hitstop_ms * 1.45
+                } else if interact_hitstop && !hitstop {
+                    tuning.hitstop_ms * 0.75
                 } else {
                     tuning.hitstop_ms
                 });
@@ -738,8 +823,29 @@ async fn main() {
         let prompt_target = if nearby_bench_id.is_some() { 1.0 } else { 0.0 };
         bench_prompt_alpha += (prompt_target - bench_prompt_alpha) * (frame_dt * 10.0).clamp(0.0, 1.0);
 
+        let nearby_tablet_id = if player.locomotion == LocomotionState::Grounded
+            && player.action == ActionState::Ready
+            && !transition.is_active()
+            && nearby_bench_id.is_none()
+        {
+            interactables.nearby_tablet(&player.aabb).map(|t| t.id)
+        } else {
+            None
+        };
+        let ip_target = if nearby_tablet_id.is_some() { 1.0 } else { 0.0 };
+        inspect_prompt_alpha += (ip_target - inspect_prompt_alpha) * (frame_dt * 10.0).clamp(0.0, 1.0);
+        let lo_target = if player.active_lore.is_some() { 1.0 } else { 0.0 };
+        lore_overlay_alpha += (lo_target - lore_overlay_alpha) * (frame_dt * 9.0).clamp(0.0, 1.0);
+
         draw_arena_overlays(&grid, time_sec, &textures, debug.show_intgrid);
         draw_transition_gates(&gates, time_sec, &textures);
+        draw_interactables_overlays(
+            &interactables,
+            nearby_tablet_id,
+            inspect_prompt_alpha,
+            time_sec,
+            &textures,
+        );
         draw_benches_overlays(
             &benches,
             checkpoint.bench_id,
@@ -752,6 +858,7 @@ async fn main() {
         draw_enemies_overlays(enemy_pool.as_slice(), time_sec, &textures, debug.show_hitboxes);
         build_enemies_pbr_mesh(&mut enemy_pbr.mesh, enemy_pool.as_slice(), time_sec);
         build_benches_pbr_mesh(&mut enemy_pbr.mesh, &benches, checkpoint.bench_id, time_sec);
+        build_interactables_pbr_mesh(&mut enemy_pbr.mesh, &interactables, time_sec);
         enemy_pbr.draw(
             rt_pass,
             rt_mvp,
@@ -890,6 +997,7 @@ async fn main() {
         }
         minimap.draw(&world, room_idx, &grid, &player, enemy_pool.as_slice(), time_sec, mm_y);
         title_card.draw();
+        draw_lore_overlay(player.active_lore.as_ref(), lore_overlay_alpha);
         draw_transition_overlay(
             transition.fade_alpha().max(player.death_fade_alpha()),
             transition.show_loading_icon(),

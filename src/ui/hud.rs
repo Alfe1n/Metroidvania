@@ -3,7 +3,7 @@ use std::f32::consts::{PI, TAU};
 use macroquad::prelude::*;
 
 use crate::enemy::{Enemy, EnemyKind};
-use crate::level::world_graph::{RoomDef, WorldGraph};
+use crate::level::world_graph::{LoreTabletDef, RoomDef, WorldGraph};
 use crate::physics::collision::{TileGrid, TileKind};
 use crate::player::Player;
 use crate::render::textures::GameTextures;
@@ -323,24 +323,80 @@ pub fn draw_silksong_hud(player: &Player, time_sec: f32, tex: &GameTextures) {
 
     let rx = sx - 8.0;
     let ry = sy + outer_r + 18.0;
+    let pulse_t = (player.currency_pulse_timer / 0.28).clamp(0.0, 1.0);
+    let r_scale = 1.0 + pulse_t * 0.42;
     draw_texture_ex(
         &tex.radial_glow,
-        rx - 14.0,
-        ry - 14.0,
-        Color::new(0.95, 0.24, 0.32, 0.32),
+        rx - 14.0 * r_scale,
+        ry - 14.0 * r_scale,
+        Color::new(0.95, 0.24, 0.32, 0.32 + pulse_t * 0.38),
         DrawTextureParams {
-            dest_size: Some(vec2(28.0, 28.0)),
+            dest_size: Some(vec2(28.0 * r_scale, 28.0 * r_scale)),
             ..Default::default()
         },
     );
-    draw_circle(rx, ry, 6.2, Color::new(0.84, 0.16, 0.25, 1.0));
-    draw_circle(rx - 1.8, ry - 1.8, 2.0, Color::new(1.0, 0.66, 0.72, 0.9));
+    draw_circle(rx, ry, 6.2 * r_scale, Color::new(0.84, 0.16, 0.25, 1.0));
+    draw_circle(rx - 1.8, ry - 1.8, 2.0 * r_scale, Color::new(1.0, 0.66, 0.72, 0.9));
     draw_text(
         &format!("{}", player.rosaries),
         rx + 12.0,
         ry + 5.0,
-        18.0,
-        Color::new(0.96, 0.94, 0.90, 0.95),
+        18.0 + pulse_t * 3.0,
+        if pulse_t > 0.1 {
+            Color::new(1.0, 0.98, 0.86, 1.0)
+        } else {
+            Color::new(0.96, 0.94, 0.90, 0.95)
+        },
+    );
+}
+
+/// Atmospheric dark-fantasy Lore Tablet inspection overlay.
+pub fn draw_lore_overlay(tablet: Option<&LoreTabletDef>, alpha: f32) {
+    let Some(t) = tablet else {
+        return;
+    };
+    if alpha <= 0.01 {
+        return;
+    }
+    let sw = screen_width();
+    let sh = screen_height();
+    let cx = sw * 0.5;
+    let cy = sh * 0.48;
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.01, 0.016, 0.022, 0.64 * alpha));
+
+    let box_w = 560.0f32.min(sw - 64.0);
+    let box_h = 216.0f32;
+    let bx = cx - box_w * 0.5;
+    let by = cy - box_h * 0.5;
+
+    draw_rectangle(bx, by, box_w, box_h, Color::new(0.022, 0.030, 0.038, 0.90 * alpha));
+    let gold = Color::new(0.90, 0.84, 0.68, 0.78 * alpha);
+    let ivory = Color::new(0.96, 0.93, 0.86, 0.96 * alpha);
+    draw_rectangle_lines(bx, by, box_w, box_h, 1.4, gold);
+    draw_line(cx - box_w * 0.36, by + 56.0, cx + box_w * 0.36, by + 56.0, 1.1, gold);
+
+    let tm = measure_text(t.title, None, 26, 1.0);
+    draw_text(t.title, cx - tm.width * 0.5, by + 40.0, 26.0, ivory);
+
+    for (i, &line) in t.lines.iter().enumerate() {
+        let lm = measure_text(line, None, 18, 1.0);
+        draw_text(
+            line,
+            cx - lm.width * 0.5,
+            by + 92.0 + i as f32 * 28.0,
+            18.0,
+            Color::new(0.88, 0.86, 0.80, 0.92 * alpha),
+        );
+    }
+
+    let hint = "[W / Space / X] Close";
+    let hm = measure_text(hint, None, 14, 1.0);
+    draw_text(
+        hint,
+        cx - hm.width * 0.5,
+        by + box_h - 18.0,
+        14.0,
+        Color::new(0.80, 0.76, 0.66, 0.72 * alpha),
     );
 }
 

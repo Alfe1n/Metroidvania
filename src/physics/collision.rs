@@ -28,6 +28,7 @@ pub struct TileGrid {
     pub rows: usize,
     pub tile_size: f32,
     pub tiles: Vec<TileKind>,
+    pub blocked_overrides: Vec<bool>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -56,7 +57,26 @@ impl TileGrid {
             rows,
             tile_size,
             tiles,
+            blocked_overrides: vec![false; cols * rows],
         }
+    }
+
+    pub fn set_blocked(&mut self, col: usize, row: usize, blocked: bool) {
+        if col < self.cols && row < self.rows {
+            self.blocked_overrides[row * self.cols + col] = blocked;
+        }
+    }
+
+    pub fn clear_blocked_overrides(&mut self) {
+        self.blocked_overrides.fill(false);
+    }
+
+    pub fn is_solid_cell(&self, col: isize, row: isize) -> bool {
+        if col < 0 || row < 0 || col >= self.cols as isize || row >= self.rows as isize {
+            return true;
+        }
+        let idx = row as usize * self.cols + col as usize;
+        self.tiles[idx] == TileKind::Solid || self.blocked_overrides[idx]
     }
 
     pub fn world_width(&self) -> f32 {
@@ -109,7 +129,7 @@ impl TileGrid {
 
         for r in min_r..=max_r {
             for c in min_c..=max_c {
-                if self.get(c, r) == TileKind::Solid {
+                if self.is_solid_cell(c, r) {
                     return true;
                 }
             }
@@ -243,10 +263,10 @@ impl TileGrid {
             if r <= 0 || r >= self.rows as isize {
                 continue;
             }
-            if self.get(wall_col, r) != TileKind::Solid {
+            if self.is_solid_cell(wall_col, r) == false {
                 continue;
             }
-            if matches!(self.get(wall_col, r - 1), TileKind::Solid | TileKind::Spike) {
+            if self.is_solid_cell(wall_col, r - 1) || self.get(wall_col, r - 1) == TileKind::Spike {
                 continue;
             }
 
@@ -295,7 +315,7 @@ impl TileGrid {
     pub fn has_solid_below_point(&self, x: f32, y: f32) -> bool {
         let c = (x / self.tile_size).floor() as isize;
         let r = (y / self.tile_size).floor() as isize;
-        matches!(self.get(c, r), TileKind::Solid | TileKind::OneWay)
+        self.is_solid_cell(c, r) || self.get(c, r) == TileKind::OneWay
     }
 
     /// Axis-separated AABB sweep with sub-stepping and vertical corner correction.
@@ -325,7 +345,7 @@ impl TileGrid {
                         let col = ((rect.right() - eps) / self.tile_size).floor() as isize;
                         let mut blocked = false;
                         for r in min_r..=max_r {
-                            if self.get(col, r) == TileKind::Solid {
+                            if self.is_solid_cell(col, r) {
                                 blocked = true;
                                 break;
                             }
@@ -342,7 +362,7 @@ impl TileGrid {
                         let col = ((rect.left() + eps) / self.tile_size).floor() as isize;
                         let mut blocked = false;
                         for r in min_r..=max_r {
-                            if self.get(col, r) == TileKind::Solid {
+                            if self.is_solid_cell(col, r) {
                                 blocked = true;
                                 break;
                             }

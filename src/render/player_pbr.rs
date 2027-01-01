@@ -6,8 +6,8 @@ use macroquad::miniquad::{
 };
 use macroquad::prelude::*;
 
-pub const MAX_CHAR_VERTS: usize = 4096;
-pub const MAX_CHAR_INDICES: usize = 8192;
+pub const MAX_CHAR_VERTS: usize = 6144;
+pub const MAX_CHAR_INDICES: usize = 12288;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]

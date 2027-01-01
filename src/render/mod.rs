@@ -4,6 +4,7 @@ pub mod camera;
 pub mod color_grading;
 pub mod enemies;
 pub mod instancing;
+pub mod interactables;
 pub mod pbr;
 pub mod player;
 pub mod player_pbr;

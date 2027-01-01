@@ -29,6 +29,10 @@ pub struct AudioBank {
     bench_rest: Option<Sound>,
     death: Option<Sound>,
     telegraph: Option<Sound>,
+    lever_gate: Option<Sound>,
+    stone_crack: Option<Sound>,
+    stone_shatter: Option<Sound>,
+    pickup: Option<Sound>,
     water_plunge: Option<Sound>,
     water_exit: Option<Sound>,
     water_wade: [Option<Sound>; 2],
@@ -62,6 +66,10 @@ impl AudioBank {
             bench_rest: None,
             death: None,
             telegraph: None,
+            lever_gate: None,
+            stone_crack: None,
+            stone_shatter: None,
+            pickup: None,
             water_plunge: None,
             water_exit: None,
             water_wade: [None, None],
@@ -100,6 +108,10 @@ impl AudioBank {
         let bench_b = synth::gen_bench_rest();
         let death_b = synth::gen_player_death();
         let tele_b = synth::gen_enemy_telegraph();
+        let lever_b = synth::gen_lever_gate();
+        let crack_b = synth::gen_stone_crack();
+        let shatter_b = synth::gen_stone_shatter();
+        let pickup_b = synth::gen_currency_pickup();
         let w_plunge_b = synth::gen_water_plunge();
         let w_exit_b = synth::gen_water_exit();
         let w_wade0_b = synth::gen_water_wade(0);
@@ -125,6 +137,10 @@ impl AudioBank {
         self.bench_rest = load_sound_from_bytes(&bench_b).await.ok();
         self.death = load_sound_from_bytes(&death_b).await.ok();
         self.telegraph = load_sound_from_bytes(&tele_b).await.ok();
+        self.lever_gate = load_sound_from_bytes(&lever_b).await.ok();
+        self.stone_crack = load_sound_from_bytes(&crack_b).await.ok();
+        self.stone_shatter = load_sound_from_bytes(&shatter_b).await.ok();
+        self.pickup = load_sound_from_bytes(&pickup_b).await.ok();
         self.water_plunge = load_sound_from_bytes(&w_plunge_b).await.ok();
         self.water_exit = load_sound_from_bytes(&w_exit_b).await.ok();
         self.water_wade[0] = load_sound_from_bytes(&w_wade0_b).await.ok();
@@ -286,6 +302,22 @@ impl AudioBank {
 
     pub fn play_telegraph(&self) {
         self.play_opt(&self.telegraph, 0.26);
+    }
+
+    pub fn play_lever_gate(&self) {
+        self.play_opt(&self.lever_gate, 0.36);
+    }
+
+    pub fn play_stone_crack(&self) {
+        self.play_opt(&self.stone_crack, 0.34);
+    }
+
+    pub fn play_stone_shatter(&self) {
+        self.play_opt(&self.stone_shatter, 0.44);
+    }
+
+    pub fn play_currency_pickup(&self) {
+        self.play_opt(&self.pickup, 0.24);
     }
 
     pub fn play_water_splash(&self, entering: bool, speed: f32) {
